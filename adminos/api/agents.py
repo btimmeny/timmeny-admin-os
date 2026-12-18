@@ -36,6 +36,22 @@ router = APIRouter(prefix="/agent/v1", tags=["agents"])
 logger = get_logger(__name__)
 
 
+MAX_BODY_BYTES = 64 * 1024
+
+
+async def read_body(request: Request, limit: int = MAX_BODY_BYTES) -> bytes | None:
+    """The request body, or None once it passes the limit; never buffers more than that."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        return None
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            return None
+    return bytes(body)
+
+
 def error_response(status: int, code: str, message: str, request_id: str | None = None) -> JSONResponse:
     return JSONResponse(
         status_code=status,
@@ -74,7 +90,10 @@ async def post_message(
         logger.info("agent message refused code=hub_disabled")
         return hub_disabled()
 
-    body = await request.body()
+    body = await read_body(request)
+    if body is None:
+        logger.info("agent message refused code=payload_too_large")
+        return error_response(413, "payload_too_large", "the request body is over 64 KiB")
     principal: str | None = None
     receipt = None
     for attempt in range(2):

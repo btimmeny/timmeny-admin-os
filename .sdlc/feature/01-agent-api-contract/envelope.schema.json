@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/btimmeny/timmeny-admin-os/.sdlc/feature/01-agent-api-contract/envelope.schema.json",
+  "title": "Admin OS agent message envelope (submitted)",
+  "description": "What an agent POSTs to /agent/v1/messages. Server fields (request_id, state, created_at, orchestrator) are not accepted here. Business checks that need the database (routes, dedupe, reply_ref, hop limit, time window relative to now) are in architecture.md section 4.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "envelope_version",
+    "sender",
+    "recipient",
+    "message_type",
+    "scope",
+    "data_classification",
+    "payload",
+    "expires_at",
+    "dedupe_key"
+  ],
+  "properties": {
+    "envelope_version": {"const": "1.0"},
+    "sender": {"$ref": "#/$defs/agent_id"},
+    "recipient": {"$ref": "#/$defs/agent_id"},
+    "message_type": {"enum": ["request", "handoff", "reply", "ack", "notice", "cancel"]},
+    "event_id": {"type": "string", "pattern": "^evt_[0-9A-Z]{26}$"},
+    "reply_ref": {"type": "string", "pattern": "^req_[0-9A-Z]{26}$"},
+    "scope": {"enum": ["family.coordination", "family.handoff", "engineering.request", "monday.todo", "pilot.synthetic"]},
+    "data_classification": {"enum": ["household", "engineering", "synthetic"]},
+    "payload": {"type": "object", "required": ["kind"]},
+    "deadline": {"type": "string", "format": "date-time"},
+    "expires_at": {"type": "string", "format": "date-time"},
+    "dedupe_key": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{8,128}$"},
+    "hop_count": {"type": "integer", "minimum": 0, "maximum": 6}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"message_type": {"enum": ["reply", "ack", "cancel"]}}},
+      "then": {"required": ["reply_ref"]},
+      "else": {"not": {"required": ["reply_ref"]}}
+    },
+    {
+      "if": {"properties": {"message_type": {"const": "request"}}},
+      "then": {"properties": {"payload": {"oneOf": [
+        {"$ref": "#/$defs/payload_request"},
+        {"$ref": "#/$defs/payload_monday_create_item"},
+        {"$ref": "#/$defs/payload_monday_update_item"}
+      ]}}}
+    },
+    {
+      "if": {"properties": {"message_type": {"const": "handoff"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payload_handoff"}}}
+    },
+    {
+      "if": {"properties": {"message_type": {"const": "reply"}}},
+      "then": {"properties": {"payload": {"oneOf": [
+        {"$ref": "#/$defs/payload_reply"},
+        {"$ref": "#/$defs/payload_monday_write_result"}
+      ]}}}
+    },
+    {
+      "if": {"properties": {"message_type": {"const": "ack"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payload_ack"}}}
+    },
+    {
+      "if": {"properties": {"message_type": {"const": "notice"}}},
+      "then": {"properties": {"payload": {"oneOf": [
+        {"$ref": "#/$defs/payload_notice"},
+        {"$ref": "#/$defs/payload_monday_item_changed"}
+      ]}}}
+    },
+    {
+      "if": {"properties": {"message_type": {"const": "cancel"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payload_cancel"}}}
+    },
+    {
+      "if": {"properties": {"payload": {"properties": {"kind": {"enum": ["monday.create_item", "monday.update_item"]}}}}},
+      "then": {"properties": {"recipient": {"const": "system:monday"}, "scope": {"const": "monday.todo"}}}
+    }
+  ],
+  "$defs": {
+    "agent_id": {"enum": ["hamilton", "becket", "emma", "devin", "system:monday", "system:pilot"]},
+    "text_200": {"type": "string", "minLength": 1, "maxLength": 200},
+    "text_4000": {"type": "string", "minLength": 1, "maxLength": 4000},
+    "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "payload_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "intent", "body"],
+      "properties": {
+        "kind": {"const": "request"},
+        "intent": {"$ref": "#/$defs/text_200"},
+        "body": {"$ref": "#/$defs/text_4000"},
+        "response_required": {"type": "boolean", "default": true}
+      }
+    },
+    "payload_handoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "intent", "body", "on_behalf_of", "origin"],
+      "properties": {
+        "kind": {"const": "handoff"},
+        "intent": {"$ref": "#/$defs/text_200"},
+        "body": {"$ref": "#/$defs/text_4000"},
+        "on_behalf_of": {"const": "brian"},
+        "origin": {"enum": ["hamilton_chat", "becket_chat", "emma_chat"]},
+        "due_by": {"$ref": "#/$defs/date"},
+        "response_required": {"type": "boolean", "default": true}
+      }
+    },
+    "payload_reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "outcome", "body"],
+      "properties": {
+        "kind": {"const": "reply"},
+        "outcome": {"enum": ["done", "declined", "partial", "needs_human"]},
+        "body": {"$ref": "#/$defs/text_4000"}
+      }
+    },
+    "payload_ack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "status"],
+      "properties": {
+        "kind": {"const": "ack"},
+        "status": {"enum": ["received", "accepted", "rejected"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 500}
+      },
+      "if": {"properties": {"status": {"const": "rejected"}}},
+      "then": {"required": ["reason"]}
+    },
+    "payload_notice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "topic", "body"],
+      "properties": {
+        "kind": {"const": "notice"},
+        "topic": {"type": "string", "minLength": 1, "maxLength": 100},
+        "body": {"$ref": "#/$defs/text_4000"}
+      }
+    },
+    "payload_cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "reason"],
+      "properties": {
+        "kind": {"const": "cancel"},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 500}
+      }
+    },
+    "payload_monday_create_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "board", "title"],
+      "properties": {
+        "kind": {"const": "monday.create_item"},
+        "board": {"const": "todo"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 255},
+        "status": {"type": "string", "minLength": 1, "maxLength": 64},
+        "due_date": {"$ref": "#/$defs/date"}
+      }
+    },
+    "payload_monday_update_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "board", "item_id"],
+      "anyOf": [{"required": ["status"]}, {"required": ["due_date"]}],
+      "properties": {
+        "kind": {"const": "monday.update_item"},
+        "board": {"const": "todo"},
+        "item_id": {"type": "string", "pattern": "^[0-9]{1,20}$"},
+        "status": {"type": "string", "minLength": 1, "maxLength": 64},
+        "due_date": {"$ref": "#/$defs/date"}
+      }
+    },
+    "payload_monday_write_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "outcome", "verified"],
+      "properties": {
+        "kind": {"const": "monday.write_result"},
+        "outcome": {"enum": ["done", "failed", "needs_human"]},
+        "item_id": {"type": "string", "pattern": "^[0-9]{1,20}$"},
+        "verified": {"type": "boolean"},
+        "reason": {"type": "string", "maxLength": 500}
+      }
+    },
+    "payload_monday_item_changed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "board", "item_id", "change", "title"],
+      "properties": {
+        "kind": {"const": "monday.item_changed"},
+        "board": {"const": "todo"},
+        "item_id": {"type": "string", "pattern": "^[0-9]{1,20}$"},
+        "change": {"enum": ["created", "status_changed", "archived", "deleted"]},
+        "title": {"type": "string", "maxLength": 255},
+        "status": {"type": "string", "maxLength": 64}
+      }
+    }
+  }
+}

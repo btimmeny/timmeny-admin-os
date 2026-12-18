@@ -21,7 +21,7 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 | [route-permissions.md](./route-permissions.md) | Route-permission table, scope boundaries, deny-by-default rules, pilot gate |
 | [agent-routes.yaml](./agent-routes.yaml) | The route table as the configuration file Builder Bot ships at `config/agent-routes.yaml` |
 | [outbound-adapters.md](./outbound-adapters.md) | Adapter interface; `pull`, `doorbell_email` (MetaMuse Doorbell + Pull), `monday_graphql`, `sink` |
-| [hamilton-contract.md](./hamilton-contract.md) | Hamilton's HTTPS contract and pilot check P1 for the unattended Railway write path |
+| [hamilton-contract.md](./hamilton-contract.md) | Hamilton's MCP contract (`POST /agent/v1/mcp`, connector-held token, scheduled polling, attended-only fallback) and pilot check P1 for the unattended Railway write path |
 | [monday-boundary.md](./monday-boundary.md) | Monday native webhook inbound and GraphQL outbound boundary |
 | [denial-test-matrix.md](./denial-test-matrix.md) | Concrete denial and control tests, synthetic records only |
 
@@ -37,12 +37,14 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 8. Monday webhook intake and Monday write requests via `system:monday`.
 9. The denial test matrix as automated tests.
 10. Hamilton pilot check P1 as a runbook executed by Verifier Bot and Brian after deploy.
+11. Per-agent MCP endpoint `POST /agent/v1/mcp` with tools `agent_inbox`, `agent_get_message`, `agent_get_event`, `agent_post_message` over the same service layer; existing `/mcp` unchanged.
 
 ## Out of scope
 
 - Any route not in the table (for example Devin ↔ Becket/Emma, Becket → Monday). Adding one is a reviewed change to `config/agent-routes.yaml`.
 - Inbound email parsing. Admin OS never reads replies from email.
-- Agent-side configuration inside MetaMuse or ChatGPT beyond the contract they must honour.
+- Agent-side configuration inside MetaMuse or ChatGPT beyond the contract they must honour (Brian adds Hamilton's connector and token himself).
+- A polling worker for Hamilton; his scheduled runs poll through `agent_inbox`.
 - Live data. Every test and pilot record is synthetic.
 
 ## Plan and tasks
@@ -58,6 +60,8 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 - `/agent/v1` refuses with 503 when `AGENT_HUB_ENABLED` is not `true`; no doorbell is sent when `AGENT_MAIL_ENABLED` is not `true`.
 - The existing suite (958 tests at the time of writing) passes unchanged.
 - Routes marked `gate: pilot_hamilton_write` refuse with `route_gated` until the gate is enabled in configuration by a PR Brian approves.
+- Every `agent_post_message` call on `/agent/v1/mcp` returns the same code and writes the same rows as the equivalent `POST /agent/v1/messages`; `/mcp` accepts no agent token and `/agent/v1/mcp` accepts no API key.
+- `system:pilot_denied` can never receive a delivery: the loader refuses to start if gate `pilot_denied_probe` is not `false` or if any route other than R12 names it.
 
 ## Open questions for Brian
 
@@ -66,5 +70,5 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 | Q1 | Emma's MetaMuse email address | Emma's route stays configured but her doorbell is skipped (`EMMA_MAIL_ADDRESS` unset → delivery `failed: not_configured`); she can still poll her inbox |
 | Q2 | Retention of agent payload bodies | Payload body redacted (hash kept) 90 days after the event closes |
 | Q3 | Should Becket and Emma also poll `/agent/v1/inbox` on a schedule as a fallback to email? | Recommended: yes, every 15 minutes, matching Becket's existing Monday pickup |
-| Q4 | Does a ChatGPT Dot event trigger exist that Admin OS could fire (for example an email to Hamilton)? | Hamilton stays `pull` on its scheduled runs |
+| Q4 | Does a ChatGPT Dot event trigger exist that Admin OS could fire (for example an email to Hamilton)? | Hamilton stays `pull`: each scheduled run calls `agent_inbox(include_copies=true)` on `/agent/v1/mcp`; no Railway polling worker |
 | Q5 | May Hamilton's Monday create requests skip ADR-0006's classification-confidence gate (keeping the duplicate check and verify-by-read)? See [monday-boundary.md §3](./monday-boundary.md#3-outbound-graphql-writes) | Recommended: yes. If no, every Hamilton create returns `needs_human` |

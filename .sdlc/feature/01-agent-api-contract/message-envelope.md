@@ -22,7 +22,7 @@ Every message between agents is one envelope. Agents submit it with `POST /agent
 | `dedupe_key` | string | yes | 8–128 chars `[A-Za-z0-9._:-]`, unique per sender. Same key + same payload = replay (`200`, original receipt). Same key + different payload = `409 dedupe_conflict` |
 | `hop_count` | integer | no | Computed by the hub. If sent, it must equal the computed value |
 
-`agent_id` values: `hamilton`, `becket`, `emma`, `devin`, `system:monday`, `system:pilot`. System principals never authenticate; only the hub writes as them.
+`agent_id` values: `hamilton`, `becket`, `emma`, `devin`, `system:monday`, `system:pilot`, `system:pilot_denied`. System principals never authenticate; only the hub writes as them.
 
 ## 2. Server fields
 
@@ -130,3 +130,5 @@ Emma's reply:
 | 503 | `hub_disabled` | Hub off or database not configured |
 
 Clients retry only `429`, `503` and network failures, always with the same `dedupe_key`. Every other code is final.
+
+On `POST /agent/v1/mcp` the same codes apply: `401`, and `503 hub_disabled`, answer the HTTP request itself; every other code comes back in the tool result as `isError: true` with `structuredContent` `{"error": {...}, "http_status": <code>}` ([architecture.md §3.1](./architecture.md#31-agent-mcp-endpoint-post-agentv1mcp)).

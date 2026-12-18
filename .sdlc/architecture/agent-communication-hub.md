@@ -15,7 +15,7 @@ The hub exists to make that sentence true for four agents on three different run
 |---|---|
 | MetaMuse (Becket, Emma) has no inbound HTTP endpoint; email is its only push trigger | Something must hold the message and ring a doorbell |
 | MetaMuse can make authenticated HTTPS POSTs to authorized endpoints | Becket and Emma can fetch and reply to one authorized endpoint |
-| Hamilton is a ChatGPT Dot with scheduled and event-triggered runs | Hamilton can read an inbox on each run; nothing can be pushed into it today |
+| Hamilton is a ChatGPT Dot with scheduled and event-triggered runs | Hamilton reads his inbox through an MCP connector (`/agent/v1/mcp`) on each run; nothing can be pushed into it today |
 | Hamilton's unattended write path to Railway is unverified | Hamilton's writes ship gated behind a pilot |
 | Hamilton must never be left out | One place must see every message, so one place can copy Hamilton |
 | Admin OS already owns Monday writes and audit | The hub is a new surface on the same service, not a new service |
@@ -26,12 +26,13 @@ A hub on Admin OS satisfies every row. Point-to-point links would need each pair
 
 | `agent_id` | Kind | Adapter (how the hub reaches it) | Notes |
 |---|---|---|---|
-| `hamilton` | agent | `pull` | Orchestrator of every family event |
+| `hamilton` | agent | `pull` | Orchestrator of every family event; reaches the hub over `POST /agent/v1/mcp` |
 | `becket` | agent | `doorbell_email` → `becket@muse.ai` | Fetches and replies over HTTPS |
 | `emma` | agent | `doorbell_email` → `EMMA_MAIL_ADDRESS` | Fetches and replies over HTTPS |
 | `devin` | agent | `pull` | Engineering scope, synthetic data only |
 | `system:monday` | system | `monday_graphql` | Recipient for Monday write requests; sender of Monday notices |
 | `system:pilot` | system | `sink` | Accepts synthetic pilot notices only; used to verify Hamilton's write path |
+| `system:pilot_denied` | system | none | Pilot P1 denial target; its only route has a permanently false gate, so nothing is ever delivered |
 
 ## 4. Events and the orchestrator rule
 
@@ -105,7 +106,8 @@ stateDiagram-v2
 | Direction | Transport | Authentication | Carries |
 |---|---|---|---|
 | Any agent → hub | HTTPS POST/GET on `/agent/v1` | Per-agent bearer token | Full envelope |
-| Hub → Hamilton, Devin | Pull on their next run | Their bearer token | Full envelope |
+| Hamilton → hub | MCP tools on `POST /agent/v1/mcp` (same service layer) | Per-agent bearer token, held in ChatGPT's connector settings | Full envelope |
+| Hub → Hamilton, Devin | Pull on their next run (Hamilton: `agent_inbox` on each scheduled run) | Their bearer token | Full envelope |
 | Hub → Becket, Emma | Doorbell email from the dedicated Gmail account, then pull | Email: none (untrusted). Pull: their bearer token | Email: `request_id` only. Pull: full envelope |
 | Monday → hub | Native webhook to `/webhooks/monday/{path_token}` | Path token; payload untrusted | Item id and board id hint |
 | Hub → Monday | GraphQL | `MONDAY_API_TOKEN` | Verified create/update per ADR-0002 |

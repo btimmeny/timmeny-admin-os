@@ -23,7 +23,7 @@ These are run by Verifier Bot and approved by Brian; Builder Bot does not perfor
 
 - [ ] **R0** — Security Bot review of T1–T9 complete.
 - [ ] **R1** — Hub on in Railway; denial smoke set passes; test tokens revoked.
-- [ ] **R2** — Pilot P1 over `/agent/v1/mcp` with `AGENT_MAIL_ENABLED=false`: **Pass** on three scheduled runs, or **Attended-only** recorded and Brian decides on the gate PR. Denial step targets `system:pilot_denied` only.
+- [ ] **R2** — Pilot P1 over `/agent/v1/mcp` with `AGENT_MAIL_ENABLED=false`, read-first: phase A (one unattended inbox/fetch of a synthetic orchestrator copy) passes before phase B; then **Pass** on three scheduled write runs, or **Attended-only** recorded and Brian decides on the gate PR. Denial step targets `system:pilot_denied` only.
 - [ ] **R3** — Doorbell on; synthetic Becket → Emma handoff completes with Hamilton's copy.
 - [ ] **R4** — Brian merges the gate PR; synthetic "tell Emma this" from Hamilton and from Becket verified; Monday webhook registered.
 

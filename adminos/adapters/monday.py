@@ -470,11 +470,14 @@ class MondayWriter(MondayClient):
         admin_os_id: str,
         group_id: str | None = None,
         action_date: str | None = None,
+        status: str | None = None,
     ) -> str:
         """Create an item stamped with its Admin OS ID and return the item id."""
         column_values: dict[str, Any] = {ADMIN_OS_ID_COLUMN_ID: admin_os_id}
         if action_date:
             column_values[ACTION_DATE_COLUMN_ID] = {"date": action_date}
+        if status:
+            column_values[STATUS_COLUMN_ID] = {"label": status}
 
         query = """
         mutation CreateItem(
@@ -505,6 +508,43 @@ class MondayWriter(MondayClient):
         if not item_id:
             raise MondayError("Monday accepted the create but returned no item id.")
         return str(item_id)
+
+    async def update_item(
+        self,
+        board_id: str,
+        item_id: str,
+        status: str | None = None,
+        action_date: str | None = None,
+    ) -> None:
+        """Set an item's status label and/or action date."""
+        column_values: dict[str, Any] = {}
+        if status:
+            column_values[STATUS_COLUMN_ID] = {"label": status}
+        if action_date:
+            column_values[ACTION_DATE_COLUMN_ID] = {"date": action_date}
+        if not column_values:
+            raise ValueError("An update needs a status or an action date.")
+
+        query = """
+        mutation UpdateItem($board_id: ID!, $item_id: ID!, $column_values: JSON!) {
+          change_multiple_column_values(
+            board_id: $board_id
+            item_id: $item_id
+            column_values: $column_values
+          ) { id }
+        }
+        """
+        data = await self.execute(
+            query,
+            {
+                "board_id": board_id,
+                "item_id": item_id,
+                "column_values": json.dumps(column_values),
+            },
+        )
+        changed = data.get("change_multiple_column_values")
+        if not isinstance(changed, dict) or not changed.get("id"):
+            raise MondayError("Monday accepted the update but returned no item id.")
 
 
 @asynccontextmanager

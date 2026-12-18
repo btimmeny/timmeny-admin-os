@@ -1,5 +1,7 @@
 import json
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date
 from enum import StrEnum
 from typing import Any
@@ -11,6 +13,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from adminos.api.actions import router as actions_router
 from adminos.api.admin import router as admin_router
+from adminos.api.agents import check_hub_on_startup
+from adminos.api.agents import router as agents_router
 from adminos.api.learning import router as learning_router
 from adminos.api.mcp import router as mcp_router
 from adminos.api.playbook import router as playbook_router
@@ -18,6 +22,7 @@ from adminos.api.review import router as review_router
 from adminos.api.rules import router as rules_router
 from adminos.api.schema import router as schema_router
 from adminos.api.session import router as session_router
+from adminos.api.webhooks import router as webhooks_router
 from adminos.api.security import extract_bearer_token
 
 
@@ -37,7 +42,13 @@ MONDAY_ITEMS_PAGE_SIZE = 500
 KEY_INITIATIVES_GROUP_TITLE = "Key Initiatives"
 GS_KEY_INITIATIVES_GROUP_ID_VARIABLE = "GS_KEY_INITIATIVES_GROUP_ID"
 
-app = FastAPI(title="timmeny-admin-os", version="0.6.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    check_hub_on_startup()
+    yield
+
+
+app = FastAPI(title="timmeny-admin-os", version="0.6.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     # A browser MCP client — the Inspector, and whatever ChatGPT runs one day —
@@ -60,6 +71,8 @@ app.include_router(rules_router)
 app.include_router(session_router)
 app.include_router(schema_router)
 app.include_router(mcp_router)
+app.include_router(agents_router)
+app.include_router(webhooks_router)
 
 
 class TodoList(StrEnum):

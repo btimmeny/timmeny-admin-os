@@ -6,6 +6,9 @@ version: 1
 gates:
   # Off until pilot P1 (hamilton-contract.md) passes and Brian approves enabling it.
   pilot_hamilton_write: false
+  # Permanently false: the loader refuses to start if this is anything else.
+  # It gates R12 only, the pilot P1 denial probe (hamilton-contract.md §7).
+  pilot_denied_probe: false
 
 principals:
   hamilton: {kind: agent, adapter: pull}
@@ -14,6 +17,8 @@ principals:
   devin: {kind: agent, adapter: pull}
   "system:monday": {kind: system, adapter: monday_graphql}
   "system:pilot": {kind: system, adapter: sink}
+  # Synthetic denial target for pilot P1. No outbound adapter; reachable only by R12.
+  "system:pilot_denied": {kind: system, adapter: none}
 
 scopes:
   family.coordination:
@@ -101,3 +106,11 @@ routes:
     to: "system:pilot"
     message_types: [notice]
     scopes: [pilot.synthetic]
+
+  # Pilot P1 denial probe: always refused with route_gated. Nothing is ever delivered.
+  - id: R12
+    from: hamilton
+    to: "system:pilot_denied"
+    message_types: [notice]
+    scopes: [pilot.synthetic]
+    gate: pilot_denied_probe

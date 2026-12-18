@@ -50,6 +50,7 @@ stateDiagram-v2
 
 - `notify` returns `NOTIFIED` immediately and does nothing else: the delivery appears in `GET /agent/v1/inbox`.
 - Hamilton and Devin poll on their own schedules. No callback URL is stored or called; neither agent has to expose an endpoint.
+- Hamilton polls by calling `agentInbox(include_copies=true)` through his GPT Action at the start of each scheduled ChatGPT Dot run ([hamilton-contract.md §4](./hamilton-contract.md#4-polling-and-wake-ups)). No Railway worker polls on his behalf unless pilot P1 turns on the read-only bridge (path B), which is not an adapter: it reads as Hamilton and posts to his Monday item.
 
 ## 4. `doorbell_email` — Becket and Emma (MetaMuse Doorbell + Pull)
 
@@ -121,3 +122,7 @@ Executes Hamilton's `monday.create_item` and `monday.update_item` requests. See 
 ## 6. `sink` — `system:pilot`
 
 Returns `DELIVERED` with no reply. It exists so pilot P1 can prove Hamilton's write path without touching any other agent or system.
+
+## 7. `none` — `system:pilot_denied`
+
+Not an adapter: no `none` entry is registered, so nothing can be called for this principal. `system:pilot_denied` is the pilot P1 denial target; its only route (R12) has a permanently false gate, so no message to it is ever accepted. If a delivery to it were ever created, the dispatcher finds no adapter and marks it `dead` with `error_code: no_adapter`, sending nothing (test RT-08).

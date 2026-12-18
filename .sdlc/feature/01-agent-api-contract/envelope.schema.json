@@ -77,7 +77,7 @@
     }
   ],
   "$defs": {
-    "agent_id": {"enum": ["hamilton", "becket", "emma", "devin", "system:monday", "system:pilot"]},
+    "agent_id": {"enum": ["hamilton", "becket", "emma", "devin", "system:monday", "system:pilot", "system:pilot_denied"]},
     "text_200": {"type": "string", "minLength": 1, "maxLength": 200},
     "text_4000": {"type": "string", "minLength": 1, "maxLength": 4000},
     "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},

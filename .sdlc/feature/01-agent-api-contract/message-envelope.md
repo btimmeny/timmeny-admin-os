@@ -22,7 +22,7 @@ Every message between agents is one envelope. Agents submit it with `POST /agent
 | `dedupe_key` | string | yes | 8–128 chars `[A-Za-z0-9._:-]`, unique per sender. Same key + same payload = replay (`200`, original receipt). Same key + different payload = `409 dedupe_conflict` |
 | `hop_count` | integer | no | Computed by the hub. If sent, it must equal the computed value |
 
-`agent_id` values: `hamilton`, `becket`, `emma`, `devin`, `system:monday`, `system:pilot`. System principals never authenticate; only the hub writes as them.
+`agent_id` values: `hamilton`, `becket`, `emma`, `devin`, `system:monday`, `system:pilot`, `system:pilot_denied`. System principals never authenticate; only the hub writes as them.
 
 ## 2. Server fields
 
@@ -110,6 +110,7 @@ Emma's reply:
 | 401 | `missing_token` | No bearer |
 | 401 | `invalid_token` | Bearer unknown, revoked or altered |
 | 403 | `principal_disabled` | Principal switched off |
+| 403 | `token_read_only` | A read-only token (Hamilton's bridge) tried to submit a message |
 | 403 | `sender_mismatch` | Body `sender` is not the token's principal |
 | 403 | `route_denied` | No route for sender → recipient and message type |
 | 403 | `scope_denied` | Route does not allow the scope |

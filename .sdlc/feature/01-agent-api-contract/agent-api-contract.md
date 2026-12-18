@@ -21,7 +21,7 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 | [route-permissions.md](./route-permissions.md) | Route-permission table, scope boundaries, deny-by-default rules, pilot gate |
 | [agent-routes.yaml](./agent-routes.yaml) | The route table as the configuration file Builder Bot ships at `config/agent-routes.yaml` |
 | [outbound-adapters.md](./outbound-adapters.md) | Adapter interface; `pull`, `doorbell_email` (MetaMuse Doorbell + Pull), `monday_graphql`, `sink` |
-| [hamilton-contract.md](./hamilton-contract.md) | Hamilton's HTTPS contract and pilot check P1 for the unattended Railway write path |
+| [hamilton-contract.md](./hamilton-contract.md) | Hamilton's GPT Action contract (Bearer token in GPT Builder, scheduled polling, attended-only fallback, read-only Railway bridge fallback) and pilot check P1 for the unattended Railway write path |
 | [monday-boundary.md](./monday-boundary.md) | Monday native webhook inbound and GraphQL outbound boundary |
 | [denial-test-matrix.md](./denial-test-matrix.md) | Concrete denial and control tests, synthetic records only |
 
@@ -37,12 +37,15 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 8. Monday webhook intake and Monday write requests via `system:monday`.
 9. The denial test matrix as automated tests.
 10. Hamilton pilot check P1 as a runbook executed by Verifier Bot and Brian after deploy.
+11. Hamilton's GPT Action schema at `GET /agent/v1/action-schema.yaml` (`agentInbox`, `agentGetMessage`, `agentGetEvent`, `agentPostMessage` over the existing routes) and read-only agent tokens; the admin Action schema and `/mcp` unchanged.
+12. A read-only Railway bridge from Hamilton's inbox to his Monday item, specified now and built only if pilot P1 phase A shows scheduled runs cannot call the Action.
 
 ## Out of scope
 
 - Any route not in the table (for example Devin ↔ Becket/Emma, Becket → Monday). Adding one is a reviewed change to `config/agent-routes.yaml`.
 - Inbound email parsing. Admin OS never reads replies from email.
-- Agent-side configuration inside MetaMuse or ChatGPT beyond the contract they must honour.
+- Agent-side configuration inside MetaMuse or ChatGPT beyond the contract they must honour (Brian imports Hamilton's Action and enters his token himself).
+- An MCP endpoint for agents: private custom MCP connectors are not available on Brian's personal Plus/Pro plan.
 - Live data. Every test and pilot record is synthetic.
 
 ## Plan and tasks
@@ -58,6 +61,9 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 - `/agent/v1` refuses with 503 when `AGENT_HUB_ENABLED` is not `true`; no doorbell is sent when `AGENT_MAIL_ENABLED` is not `true`.
 - The existing suite (958 tests at the time of writing) passes unchanged.
 - Routes marked `gate: pilot_hamilton_write` refuse with `route_gated` until the gate is enabled in configuration by a PR Brian approves.
+- The served Action schema lists exactly Hamilton's four operations and matches the routes (AS-01–AS-04); `/mcp` and `/gpt` accept no agent token and `/agent/v1` accepts no API key.
+- A read-only token is refused on `POST /agent/v1/messages` with `token_read_only` and nothing is written.
+- `system:pilot_denied` can never receive a delivery: the loader refuses to start if gate `pilot_denied_probe` is not `false` or if any route other than R12 names it.
 
 ## Open questions for Brian
 
@@ -66,5 +72,5 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 | Q1 | Emma's MetaMuse email address | Emma's route stays configured but her doorbell is skipped (`EMMA_MAIL_ADDRESS` unset → delivery `failed: not_configured`); she can still poll her inbox |
 | Q2 | Retention of agent payload bodies | Payload body redacted (hash kept) 90 days after the event closes |
 | Q3 | Should Becket and Emma also poll `/agent/v1/inbox` on a schedule as a fallback to email? | Recommended: yes, every 15 minutes, matching Becket's existing Monday pickup |
-| Q4 | Does a ChatGPT Dot event trigger exist that Admin OS could fire (for example an email to Hamilton)? | Hamilton stays `pull` on its scheduled runs |
+| Q4 | Does a ChatGPT Dot event trigger exist that Admin OS could fire (for example an email to Hamilton)? | Hamilton stays `pull`: each scheduled run calls `agentInbox(include_copies=true)` through his Action; no Railway polling worker unless P1 needs the bridge |
 | Q5 | May Hamilton's Monday create requests skip ADR-0006's classification-confidence gate (keeping the duplicate check and verify-by-read)? See [monday-boundary.md §3](./monday-boundary.md#3-outbound-graphql-writes) | Recommended: yes. If no, every Hamilton create returns `needs_human` |

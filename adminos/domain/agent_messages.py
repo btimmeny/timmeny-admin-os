@@ -444,8 +444,16 @@ def refresh_event_status(session: Session, event: AgentEvent, now: datetime) -> 
     if any(message.message_type == "reply" for message in messages):
         close_event(event, EVENT_RESOLVED, now)
         return
-    if any(message.state == REJECTED or settled_by_ack(message) for message in messages):
-        close_event(event, EVENT_RESOLVED, now)
+    settled = [
+        message
+        for message in messages
+        if message.message_type in REPLYABLE_TYPES
+        and (message.state in (REJECTED, EXPIRED) or settled_by_ack(message))
+    ]
+    if settled:
+        # With no reply, the event ends the way its last outstanding piece of work did.
+        last = max(settled, key=lambda message: (as_utc(message.updated_at), message.state == EXPIRED))
+        close_event(event, EVENT_EXPIRED if last.state == EXPIRED else EVENT_RESOLVED, now)
         return
     if any(message.state == ACCEPTED for message in messages):
         return

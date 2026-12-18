@@ -1001,6 +1001,33 @@ def test_event_expires_when_its_last_open_handoff_expires(hub: Hub) -> None:
     assert event_status(first["event_id"]) == "expired"
 
 
+def test_a_waiting_notice_keeps_the_event_open_past_a_handoff_expiry(hub: Hub) -> None:
+    receipt = hub.submit("becket", h1())
+    later = (NOW + timedelta(days=5)).isoformat().replace("+00:00", "Z")
+    notice = fresh("notice", "becket", "emma", "family.handoff", event_id=receipt["event_id"], expires_at=later)
+    hub.submit("becket", notice)
+
+    hub.advance(days=3)
+    hub.dispatch()
+    assert message_state(receipt["request_id"]) == "expired"
+    assert event_status(receipt["event_id"]) == "open"
+
+
+def test_an_ack_after_another_handoff_lapsed_resolves_the_event(hub: Hub) -> None:
+    first = hub.submit("becket", h1())
+    later = (NOW + timedelta(days=5)).isoformat().replace("+00:00", "Z")
+    payload = dict(h1()["payload"], response_required=False)
+    second = h1(payload=payload, event_id=first["event_id"], dedupe_key="becket:handoff:synthetic-0003", expires_at=later)
+    second_id = hub.submit("becket", second)["request_id"]
+
+    hub.advance(days=3)
+    hub.fetch("emma", second_id)
+    hub.submit("emma", ack(second_id, expires_at=later))
+    hub.dispatch()
+    assert message_state(first["request_id"]) == "expired"
+    assert event_status(first["event_id"]) == "resolved"
+
+
 # Read-only tokens and the denial probe (PR #49) ------------------------------------------------
 
 

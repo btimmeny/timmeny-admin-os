@@ -423,6 +423,11 @@ def holds_event_open(message: AgentMessage) -> bool:
     return False
 
 
+def settled_at(message: AgentMessage) -> datetime:
+    """When the message stopped being outstanding; an expiry counts from expires_at, not the sweep."""
+    return as_utc(message.expires_at if message.state == EXPIRED else message.updated_at)
+
+
 def refresh_event_status(session: Session, event: AgentEvent, now: datetime) -> None:
     """Close the event once nothing in it is waiting for an answer."""
     if event.status != EVENT_OPEN:
@@ -444,6 +449,8 @@ def refresh_event_status(session: Session, event: AgentEvent, now: datetime) -> 
     if any(message.message_type == "reply" for message in messages):
         close_event(event, EVENT_RESOLVED, now)
         return
+    if any(message.state == ACCEPTED and message.message_type == "notice" for message in messages):
+        return
     settled = [
         message
         for message in messages
@@ -452,7 +459,7 @@ def refresh_event_status(session: Session, event: AgentEvent, now: datetime) -> 
     ]
     if settled:
         # With no reply, the event ends the way its last outstanding piece of work did.
-        last = max(settled, key=lambda message: (as_utc(message.updated_at), message.state == EXPIRED))
+        last = max(settled, key=lambda message: (settled_at(message), message.state == EXPIRED))
         close_event(event, EVENT_EXPIRED if last.state == EXPIRED else EVENT_RESOLVED, now)
         return
     if any(message.state == ACCEPTED for message in messages):

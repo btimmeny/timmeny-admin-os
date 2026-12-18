@@ -896,7 +896,7 @@ def test_payloads_are_redacted_ninety_days_after_close(hub: Hub) -> None:
 
     with session_scope() as session:
         message = session.get(AgentMessage, request_id)
-        assert message.payload == {"kind": "handoff", "redacted": True}
+        assert message.payload == {"kind": "handoff", "redacted": True, "response_required": True}
         assert message.payload_sha256 == digest
 
 
@@ -972,6 +972,33 @@ def test_ack_settles_a_handoff_that_asks_for_no_reply(hub: Hub) -> None:
     hub.advance(days=3)
     hub.dispatch()
     assert message_state(request_id) == "acknowledged"
+
+
+def test_redaction_keeps_a_no_reply_handoff_settled(hub: Hub) -> None:
+    payload = dict(h1()["payload"], response_required=False)
+    request_id = hub.submit("becket", h1(payload=payload))["request_id"]
+    hub.fetch("emma", request_id)
+    hub.submit("emma", ack(request_id))
+
+    hub.advance(days=91)
+    assert hub.dispatch().json()["redacted"] >= 1
+    hub.dispatch()
+    assert message_state(request_id) == "acknowledged"
+
+
+def test_event_expires_when_its_last_open_handoff_expires(hub: Hub) -> None:
+    payload = dict(h1()["payload"], response_required=False)
+    first = hub.submit("becket", h1(payload=payload))
+    second = dict(h1(), event_id=first["event_id"], dedupe_key="becket:handoff:synthetic-0002")
+    second_id = hub.submit("becket", second)["request_id"]
+    hub.fetch("emma", first["request_id"])
+    hub.submit("emma", ack(first["request_id"]))
+    assert event_status(first["event_id"]) == "open"
+
+    hub.advance(days=3)
+    hub.dispatch()
+    assert message_state(second_id) == "expired"
+    assert event_status(first["event_id"]) == "expired"
 
 
 # Read-only tokens and the denial probe (PR #49) ------------------------------------------------

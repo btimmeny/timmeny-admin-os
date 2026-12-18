@@ -345,7 +345,11 @@ def redact_closed_payloads(session: Session, now: datetime, counts: SweepCounts)
         )
     )
     for message in messages:
-        message.payload = {"kind": (message.payload or {}).get("kind"), "redacted": True}
+        original = message.payload or {}
+        message.payload = {"kind": original.get("kind"), "redacted": True}
+        if "response_required" in original:
+            # settled_by_ack still needs it, or a finished no-reply handoff would later expire.
+            message.payload["response_required"] = original["response_required"]
         message.payload_redacted_at = now
         message.updated_at = now
         counts.redacted += 1

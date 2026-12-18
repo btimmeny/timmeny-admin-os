@@ -35,11 +35,12 @@ from adminos.adapters.monday import (
 from adminos.adapters.outbound import AdapterResult, DeliveryJob, DeliveryOutcome
 from adminos.config import get_monday_token, get_todo_board_id
 from adminos.db.engine import session_scope
-from adminos.db.models import AgentMessage, ExternalMapping
+from adminos.db.models import AgentEvent, AgentMessage, ExternalMapping
 from adminos.domain import agent_clock
 from adminos.domain.agent_messages import (
     ACCEPTED,
     DELIVERED,
+    EVENT_MESSAGE_CAP,
     OPEN_STATES,
     move_message,
     submit_system_message,
@@ -99,6 +100,8 @@ class MondayGraphqlAdapter:
             message = session.get(AgentMessage, job.request_id)
             if message is None or message.state not in OPEN_STATES:
                 return AdapterResult(DeliveryOutcome.FAILED, error_code="not_open")
+            if session.get(AgentEvent, message.event_id).message_count >= EVENT_MESSAGE_CAP:
+                return AdapterResult(DeliveryOutcome.FAILED, error_code="event_full")
             payload = dict(message.payload)
 
         try:

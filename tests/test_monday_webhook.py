@@ -1,6 +1,7 @@
 """The Monday boundary: webhooks in (MW) and system:monday writes out (MO). FakeMonday only."""
 
 import json
+import logging
 
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -14,7 +15,9 @@ from adminos.adapters import outbound
 from adminos.adapters.monday import MondayError, MondayItem
 from adminos.adapters.outbound.monday_graphql import MondayGraphqlAdapter
 from adminos.db.engine import session_scope
-from adminos.db.models import ExternalMapping, MondayWebhookReceipt
+from adminos.api.webhooks import RedactWebhookToken
+from adminos.db.models import AgentEvent, ExternalMapping, MondayWebhookReceipt
+from adminos.domain.agent_messages import EVENT_MESSAGE_CAP
 from adminos.domain import monday_webhooks
 from agent_hub_support import Hub, deliveries, fresh, message_state, start_hub, stop_hub
 
@@ -208,7 +211,8 @@ def test_mw_monday_outage_records_nothing_so_the_retry_counts(hub: Hub, monday: 
         raise MondayError("Monday returned HTTP 503.")
 
     monkeypatch.setattr(monday, "read_item", down)
-    assert webhook(hub, event()).json() == {}
+    response = webhook(hub, event())
+    assert (response.status_code, response.json()) == (503, {})
     assert receipts() == []
 
 
@@ -324,3 +328,31 @@ def test_mo_unconfigured_monday_fails_closed(hub: Hub, monday: FakeMonday, monke
 def test_receipts_never_hold_the_body(hub: Hub) -> None:
     columns = set(MondayWebhookReceipt.__table__.columns.keys())
     assert columns == {"id", "received_at", "board_id", "item_id", "event_type", "body_sha256", "outcome", "request_id"}
+
+
+def test_access_log_hides_the_path_token() -> None:
+    record = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:5000", "POST", f"/webhooks/monday/{PATH_TOKEN}", "1.1", 200), None,
+    )
+    assert RedactWebhookToken().filter(record)
+    assert PATH_TOKEN not in record.getMessage()
+    assert "/webhooks/monday/<redacted>" in record.getMessage()
+
+
+def test_no_write_without_room_for_its_result(hub: Hub, monday: FakeMonday) -> None:
+    async def down(*args):
+        raise MondayError("Monday returned HTTP 503.")
+
+    monday.list_items = down
+    receipt = hub.submit("hamilton", write_request())
+    del monday.list_items
+    with session_scope() as session:
+        session.get(AgentEvent, receipt["event_id"]).message_count = EVENT_MESSAGE_CAP
+
+    hub.advance(minutes=15)
+    hub.dispatch()
+
+    assert "create_item" not in monday.calls
+    delivery = deliveries(receipt["request_id"])[("system:monday", "primary")]
+    assert (delivery["state"], delivery["error_code"]) == ("dead", "event_full")

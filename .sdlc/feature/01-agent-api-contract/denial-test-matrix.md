@@ -1,6 +1,6 @@
 # Feature 01 — Denial Test Matrix
 
-**Parent:** [agent-api-contract.md](./agent-api-contract.md) · **Test file:** `tests/test_agent_hub.py` (plus `tests/test_agent_routes.py`, `tests/test_agent_action_schema.py`, `tests/test_hamilton_bridge.py`, `tests/test_doorbell_email.py`, `tests/test_monday_webhook.py`)
+**Parent:** [agent-api-contract.md](./agent-api-contract.md) · **Test file:** `tests/test_agent_hub.py` (plus `tests/test_agent_routes.py`, `tests/test_hamilton_signal.py`, `tests/test_orchestrator_worker.py`, `tests/test_hamilton_status.py`, `tests/test_agent_crash_recovery.py`, `tests/test_doorbell_email.py`, `tests/test_monday_webhook.py`)
 
 Every row is an automated pytest case. All records are synthetic. No test reaches Gmail, Monday, MetaMuse or ChatGPT: adapters are replaced with recording fakes and HTTP is mocked the way the existing suite mocks Monday and Gmail.
 
@@ -9,12 +9,14 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | Fixture | Value |
 |---|---|
 | Clock | Frozen at `2026-12-18T20:00:00Z` |
-| Tokens | `TOK_HAMILTON = "aos_hamilton_SYNTHETIC0000000000000000000000000000000000"`, likewise `TOK_BECKET`, `TOK_EMMA`, `TOK_DEVIN`; `TOK_REVOKED` for becket with `revoked_at` set; `TOK_HAMILTON_RO` for hamilton, label `hamilton-bridge`, `read_only = true` |
+| Tokens | `TOK_HAMILTON = "aos_hamilton_SYNTHETIC0000000000000000000000000000000000"`, likewise `TOK_BECKET`, `TOK_EMMA`, `TOK_DEVIN`, `TOK_WITNESS` (`pilot_witness`); `TOK_REVOKED` for becket with `revoked_at` set. `TOK_HAMILTON` exists only in tests, to exercise the routes a future Hamilton transport will use; no Hamilton token is minted in production in v1 |
 | Routes | The shipped `agent-routes.yaml`; gate `pilot_hamilton_write` **on** unless the row says off; gate `pilot_denied_probe` always off (the loader refuses anything else) |
 | Base envelope `H1` | becket → emma `handoff`, `family.handoff`, `synthetic`, intent `"SYNTHETIC-0001 form due Friday"`, `expires_at` `+2 days`, `deadline` `+1 day`, `dedupe_key` `"becket:handoff:synthetic-0001"` |
 | `H1_accepted` | `H1` submitted; `request_id` `R1`; state `accepted` |
 | `H1_delivered` | `H1_accepted` fetched by emma; state `delivered` |
-| Fakes | `FakeDoorbell` records `(to, subject, body)`; `FakeMonday` records GraphQL calls |
+| Fakes | `FakeDoorbell` records `(to, subject, body)` for doorbells, signals and alerts; `FakeMonday` records GraphQL calls, including updates on the status item `9000000001` (`HAMILTON_STATUS_MONDAY_ITEM_ID`) |
+| Canary | Every payload text field in fixtures contains `SYNTHETIC-CANARY-7731`; it must never appear in an email, a Monday call or a log line |
+| Restart | `restart_app()` disposes the app and its session, builds a new one against the same database, and runs its startup sweep |
 
 "Nothing written" in the tables below means: no new `agent_messages`, `agent_deliveries`, `agent_events` row, no transition, and `FakeDoorbell` unchanged.
 
@@ -30,9 +32,9 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | AU-06 | Agent token on the API-key surface | `TOK_HAMILTON` as `X-API-Key` on `POST /mcp` | `401` (existing behaviour unchanged) |
 | AU-07 | Disabled principal | `TOK_EMMA`, emma `enabled = false` | `403 principal_disabled` |
 | AU-08 | Hub off | `AGENT_HUB_ENABLED` unset | `503 hub_disabled`; no denial row |
-| AU-09 | Read-only token cannot send | `TOK_HAMILTON_RO`, hamilton → system:pilot `notice`, synthetic | `403 token_read_only`; one denial; nothing written |
-| AU-10 | Read-only token can read | `H1_accepted`; `TOK_HAMILTON_RO` on `GET /agent/v1/inbox?include_copies=true`, then `GET /agent/v1/messages/R1` | `200` each; copy `fetched`; request log shows label `hamilton-bridge` |
-| AU-11 | Token label logged, token not | caplog during AU-C1 and AU-09 | label and principal present; no token, no `Authorization` value |
+| AU-09 | Body too large | `H1` padded to 16 KB + 1 byte | `413 payload_too_large`; no denial row (logged only); nothing written |
+| AU-10 | Token bound to its principal | `H1_accepted`; `TOK_WITNESS` on `GET /agent/v1/messages/R1` | `404 not_found`; Hamilton's copy delivery unchanged |
+| AU-11 | Token label logged, token not | caplog during AU-C1 and AU-03 | label and principal present; no token, no `Authorization` value |
 | AU-C1 | Control | `H1` with `TOK_BECKET` | `202`, state `accepted` |
 
 ## 3. Unauthorized sender and disallowed route — `RO`
@@ -49,12 +51,15 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | RO-08 | Unknown recipient | recipient `"brian"` | `422 schema_invalid` |
 | RO-09 | Scope not on route | `TOK_HAMILTON`, hamilton → devin with `family.handoff` | `403 scope_denied` |
 | RO-10 | Household to Devin | `TOK_HAMILTON`, hamilton → devin `engineering.request`, `household` | `403 classification_denied` |
-| RO-11 | Household in pilot | hamilton → system:pilot `notice`, `pilot.synthetic`, `household` | `403 classification_denied` |
+| RO-11 | Household in pilot | hamilton → pilot_witness `notice`, `household` | `403 classification_denied` |
 | RO-12 | Gate off | gate off; `TOK_HAMILTON`, hamilton → emma `handoff` | `403 route_gated`; no email |
-| RO-13 | Pilot route not gated | gate off; hamilton → system:pilot `notice`, synthetic | `202` |
+| RO-13 | Pilot route not gated | gate off; hamilton → pilot_witness `request`, synthetic | `202`; delivery to pilot_witness `notified` via `pull` |
 | RO-14 | Pilot denial probe | gate off; `TOK_HAMILTON`, hamilton → system:pilot_denied `notice`, `pilot.synthetic`, synthetic | `403 route_gated`; one denial with recipient `system:pilot_denied`; nothing written; `FakeDoorbell` unchanged |
 | RO-15 | Probe independent of Hamilton's gate | gate **on**; same request as RO-14 | `403 route_gated` |
 | RO-16 | Probe reachable only by R12 | `TOK_BECKET`, becket → system:pilot_denied `notice`, `pilot.synthetic`, synthetic | `403 route_denied` |
+| RO-17 | Witness only reaches Hamilton | `TOK_WITNESS`, pilot_witness → emma `notice` | `403 route_denied` |
+| RO-18 | Others cannot reach the witness | `TOK_BECKET`, becket → pilot_witness `notice` | `403 route_denied` |
+| RO-19 | Worker cannot reach Hamilton or act | hub writes as `system:orchestrator_worker` a `notice` to hamilton, and a `cancel` to emma | `route_denied` for each; nothing written |
 | RO-C1 | Control | gate on; hamilton → devin `request`, `engineering.request`, `synthetic` | `202`; delivery to devin `notified` via `pull` |
 
 ## 4. Deadline and expiry — `DL`
@@ -70,6 +75,42 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | DL-07 | Deadline passing is not expiry | clock past `deadline`, before `expires_at` | state unchanged; inbox shows `overdue: true`; reply still `202` |
 | DL-C1 | Control | `expires_at` = now + 7 days exactly | `202` |
 
+## 4a. Server-derived fields — `SD`
+
+| Id | Case | Request | Expected |
+|---|---|---|---|
+| SD-01 | Scope omitted | `H1` without `scope` | `202`; stored and echoed `scope: family.handoff` |
+| SD-02 | Scope contradicts derivation | `H1` with `scope: family.coordination` | `422 scope_mismatch`; nothing written |
+| SD-03 | Reply claims another scope | `H1_delivered`; emma `reply` with `scope: engineering.request` | `422 scope_mismatch` |
+| SD-04 | Reply downgrades classification | `H1` opened as `household` (body still carries the canary); emma `reply` with `data_classification: synthetic` | `422 classification_mismatch` |
+| SD-05 | Opening message without classification | `H1` without `data_classification` | `422 classification_required` |
+| SD-06 | Synthetic without marker | `H1` with every text field free of `SYNTHETIC` | `422 synthetic_marker_missing` |
+| SD-07 | Child inherits | `H1_delivered`; emma `reply` without `scope` or `data_classification` | `202`; stored with the event's values |
+| SD-C1 | Control | `H1` with `scope: family.handoff` | `202` |
+
+## 4b. `on_behalf_of` — `OB`
+
+| Id | Case | Request | Expected |
+|---|---|---|---|
+| OB-01 | Becket asserts Brian | `H1` with `payload.on_behalf_of: brian` | `403 on_behalf_of_denied`; one denial; nothing written |
+| OB-02 | Emma asserts Brian | emma → becket `handoff` with `on_behalf_of: brian` | `403 on_behalf_of_denied` |
+| OB-03 | Hamilton asserts Brian | gate on; `TOK_HAMILTON`, hamilton → emma `handoff`, `on_behalf_of: brian` | `202`; `agent_messages.on_behalf_of = brian`; transition reason `asserted_on_behalf_of:brian`; event timeline shows it as asserted by hamilton |
+| OB-C1 | Control | `H1` without `on_behalf_of` | `202` |
+
+## 4c. Cancel and expiry races — `CX`
+
+| Id | Case | Request | Expected |
+|---|---|---|---|
+| CX-01 | Cancel before fetch | `H1_accepted`; becket `cancel` `R1`; emma fetches `R1` | `200` with `state: cancelled`; delivery `fetched` |
+| CX-02 | Cancel after ack, not acted | `R1` acknowledged by emma, then cancelled; emma `reply` `outcome: stopped`, `after_terminal: true` | `202`; `R1` stays `cancelled`; Hamilton gets a copy |
+| CX-03 | Cancel after ack, already acted | as CX-02 with `outcome: done` | `202`; `R1` stays `cancelled`; timeline marks the reply `after_terminal` |
+| CX-04 | Second after-terminal report | CX-02, then another `after_terminal` reply | `409 invalid_state_transition` |
+| CX-05 | Report without prior ack | `R1` fetched (not acked) then cancelled; emma `after_terminal` reply | `409 invalid_state_transition` |
+| CX-06 | Expired after fetch, before ack | `H1_delivered`; clock past `expires_at`; emma fetches | `410 expired` |
+| CX-07 | Expired after ack | `R1` acknowledged; clock past `expires_at`; emma fetches, then `after_terminal` reply `done` | `200` with `state: expired`; reply `202`; `R1` stays `expired` |
+| CX-08 | Report window closed | as CX-07, clock 24 h + 1 s after `expires_at` | `410 parent_expired` |
+| CX-09 | After-terminal on a live parent | `R1` acknowledged, not terminal; `after_terminal: true` reply | `409 invalid_state_transition` |
+
 ## 5. Duplicate `dedupe_key` — `DU`
 
 | Id | Case | Request | Expected |
@@ -79,6 +120,8 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | DU-03 | Same key, other sender | emma submits a valid message with key `"becket:handoff:synthetic-0001"` | `202` (keys are per sender) |
 | DU-04 | Concurrent replay | `H1` submitted by two concurrent requests | one `202`, one `200 duplicate`; one row (unique constraint) |
 | DU-05 | Bad key | `dedupe_key: "short"` | `422 schema_invalid` |
+| DU-06 | Dedupe survives redaction | `H1` accepted; redaction job run on its event; `H1` replayed | `200`, `duplicate: true`, same `request_id`; `payload_sha256` and `dedupe_key` kept |
+| DU-07 | No row deletion | redaction and every sweep run with the clock at `expires_at` + 29 days | the `agent_messages` row still exists |
 
 ## 6. Hop limit — `HP`
 
@@ -114,7 +157,7 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 
 | Id | Case | Expected |
 |---|---|---|
-| OR-01 | becket → emma `handoff` | two deliveries: emma `primary` (`doorbell_email`), hamilton `orchestrator_copy` (`pull`); event orchestrator `hamilton`; receipt `orchestrator: hamilton` |
+| OR-01 | becket → emma `handoff` | two deliveries: emma `primary` (`doorbell_email`), hamilton `orchestrator_copy` (`gmail_signal`, with a `hamilton_signals` row in the same transaction); event orchestrator `hamilton`; receipt `orchestrator: hamilton` |
 | OR-02 | emma → becket `reply` in that event | hamilton gets a copy |
 | OR-03 | hamilton → emma `handoff` | no copy (Hamilton is sender) |
 | OR-04 | becket → hamilton `request` | no copy (Hamilton is recipient) |
@@ -129,12 +172,26 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 
 | Id | Case | Expected |
 |---|---|---|
-| FE-01 | Recipient fetch | emma fetches `R1` → `200`; `R1` `delivered`; delivery `fetched` |
+| FE-01 | Recipient fetch | emma fetches `R1` → `200`; `R1` `delivered`; delivery `fetched`, not `acked` |
 | FE-02 | Sender fetch | becket fetches `R1` → `200`; state unchanged |
 | FE-03 | Stranger fetch | devin fetches `R1` → `404 not_found` (not 403) |
 | FE-04 | Forged doorbell | emma fetches a random well-formed `req_…` → `404` |
 | FE-05 | Inbox summaries | emma inbox lists `R1` without `payload.body` |
 | FE-06 | Stranger event read | devin `GET /events/{event_id}` → `404` |
+
+## 9a. Fetched is not received — `RD`
+
+| Id | Case | Expected |
+|---|---|---|
+| RD-01 | Fetched but unacked stays visible | `H1_delivered`; emma inbox lists `R1` with `fetched_unacked: true` |
+| RD-02 | One redelivery | `H1_delivered`; clock + 30 min; sweep | one more `FakeDoorbell` send to emma with `R1`; `redelivered_at` set; transition `redelivered`; `R1` still `delivered` |
+| RD-03 | Only once | RD-02, clock + 60 min, sweep again | no further doorbell |
+| RD-04 | Ack ends it | RD-02, then emma `ack` | delivery `acked`; `R1` leaves emma's inbox |
+| RD-05 | Dead letter on expiry | RD-03, clock past `expires_at`, sweep | `R1` `expired`; one `unacked_expired` alert to `AGENT_ALERT_ADDRESS` |
+| RD-06 | Same rule for Hamilton's copy | OR-01; no `ACK`; clock + 30 min; sweep | one re-signal for the copy (new `signal_id`); copy delivery not `acked` |
+| RD-07 | Hamilton's `ACK` ends it | OR-01; accepted `ACK` for the copy's signal | copy `acked`; `R1` state unchanged |
+| RD-08 | Non-replyable messages | emma fetches a `notice` addressed to her | delivery `acked` on fetch; no redelivery |
+| RD-09 | Fetch never hides a message | emma fetches `R1` repeatedly without acking | inbox keeps listing it until expiry |
 
 ## 10. Dispatcher and doorbell — `DS`, `DB`
 
@@ -144,14 +201,27 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | DB-02 | Template is constant | doorbells for a `handoff` and an `ack` differ only in `request_id` |
 | DB-03 | Doorbell does not deliver | after a successful send, `R1` is `accepted`, delivery `notified` |
 | DB-04 | Mail disabled | `AGENT_MAIL_ENABLED` unset → no send; delivery `failed`, `error_code: mail_disabled`, retried later |
-| DB-05 | Emma unconfigured | `EMMA_MAIL_ADDRESS` unset → delivery `dead`, `not_configured`; message still fetchable by polling |
+| DB-05 | Emma unconfigured | `EMMA_MAIL_ADDRESS` unset → delivery `dead`, `not_configured`; message still fetchable by polling; one `dead_delivery` alert |
 | DB-06 | Gmail 5xx | `RETRY`; `next_attempt_at` = +15 min; third failure → `dead` |
 | DB-07 | Gmail 400 | `dead`, `gmail_rejected`; no retry |
 | DB-08 | Never after expiry | due retry past `expires_at` → `dead`, no send |
 | DB-09 | Scope of credential | doorbell mailer requests token with `AGENT_MAIL_*` values, never `GMAIL_*` |
 | DS-01 | Sweep key | `POST /agent/v1/dispatch` without/with wrong `X-Dispatch-Key` → `401`; nothing processed |
 | DS-02 | No double send | two concurrent sweeps → each due delivery attempted once |
-| DS-03 | Logs carry no payload | caplog during `H1` lifecycle contains no body, intent or token |
+| DS-03 | Logs carry no payload | caplog during `H1` lifecycle contains no body, intent, token, nonce or canary |
+| DS-04 | Startup sweep | a `pending` delivery with `next_attempt_at` in the past; `restart_app()` | sent once by the startup sweep, before any cron call |
+
+## 10a. Crash and duplicate work — `CR`
+
+| Id | Case | Fault injected | Expected after restart |
+|---|---|---|---|
+| CR-01 | Railway restarts after saving a handoff, before the doorbell | `H1` submitted with the inline adapter call patched to raise `SystemExit` after commit; `restart_app()` | `R1` and its deliveries exist; the startup sweep sends **exactly one** doorbell for `R1` and one signal for Hamilton's copy; delivery `notified` |
+| CR-02 | Crash after Gmail accepted the doorbell, before `notified_at` was written | `DoorbellMailer.send` returns, then the process raises before the outcome commits; `restart_app()` | at most one further doorbell with the same `request_id` (at-least-once); one message, one delivery; emma's fetch works once |
+| CR-03 | Monday adapter stops after the downstream write, before posting its reply | hamilton `monday.create_item`; `FakeMonday` create and read-back succeed, then the adapter raises before writing the `monday.write_result` reply; `restart_app()`; sweep | ADR-0002 recover finds the `admin_os_id` and **adopts**: `FakeMonday` has exactly one create call; exactly one `monday.write_result` reply (`done`, `verified: true`); request `replied` |
+| CR-04 | Orchestrator worker stops after alerting Brian, before recording completion | OW-01 with the worker raising after the alert email is sent and before `completed_at`; `restart_app()`; sweep | the `alert_brian` row is reconciled from `agent_alerts`: no second alert; `notify_sender` runs once |
+| CR-05 | Worker stops after its notice committed, before recording completion | as CR-04, raise after the `notify_sender` notice commits | reconciled by `dedupe_key` `orchestrator_worker:notify:<delivery_id>`: one notice, no second doorbell |
+| CR-06 | Restart between signal row and send | OR-01 with the signal send patched to raise after commit; `restart_app()` | exactly one signal sent by the startup sweep; same `signal_id` |
+| CR-07 | Recipient restarts after acting, before replying (agent-side contract) | test harness recipient acks `R1`, records its own action for `R1`, stops; restarted harness re-fetches | `R1` still `acknowledged`; harness sees its record and sends one `reply` without repeating the action; the hub accepts exactly one reply |
 
 ## 11. Monday — `MW`, `MO`
 
@@ -165,6 +235,8 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | MW-06 | Self-caused | item with a mapping updated 2 min ago → `self_caused`; no notice |
 | MW-07 | Missing item | re-read returns nothing → `item_missing`; no notice |
 | MW-08 | Opaque response | every case after the path check returns `200 {}` |
+| MW-09 | Bad signature | signed webhook type, JWT signed with another secret | receipt `bad_signature`; no GraphQL call; one alert in the hour |
+| MW-10 | `ACK` on the status item | webhook for item `9000000001`; re-read returns an `ACK` update and an Admin OS status line | receipt `ack_recorded`; one `hamilton_signal_acks` row; status line ignored; no notice |
 | MO-01 | Create, no duplicates | hamilton `monday.create_item` → reserve, create, read back, mapping `verified`; reply `done`, `verified: true` |
 | MO-02 | Create, duplicate candidate | duplicate report non-empty → no create call; reply `needs_human` |
 | MO-03 | Create retry adopts | first create returns 5xx after Monday created the item → retry finds the `admin_os_id` and adopts; one item |
@@ -175,28 +247,75 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 
 | Id | Case | Expected |
 |---|---|---|
-| RT-01 | Shipped file loads | 12 routes; every route id unique |
+| RT-01 | Shipped file loads | 16 routes; every route id unique; `escalates_to` is `brian` for hamilton, becket, devin, pilot_witness and `sherry` for emma |
 | RT-02 | Unknown principal in a route | loader raises; app startup fails |
 | RT-03 | Unknown gate on a route | loader raises |
 | RT-04 | Scope allows `household` for `engineering.request` | loader raises (guarded invariant: household never routes to devin) |
 | RT-05 | Explicit denials hold | every pair in route-permissions §5 is denied by `authorize()` |
 | RT-06 | Probe gate set on | `gates.pilot_denied_probe: true` | loader raises |
 | RT-07 | Probe principal reachable | a second route to `system:pilot_denied`, R12 without `gate: pilot_denied_probe`, or `system:pilot_denied` given any adapter but `none` | loader raises in each case |
+| RT-09 | Bridge principal in a route | any route naming `system:hamilton_status` | loader raises |
+| RT-10 | Worker over-reach | a route from `system:orchestrator_worker` to `hamilton`, or with a type other than `notice` | loader raises |
 | RT-08 | No adapter, no send | a delivery to `system:pilot_denied` inserted directly by fixture, then `POST /agent/v1/dispatch` | delivery `dead`, `error_code: no_adapter`; `FakeDoorbell` and `FakeMonday` unchanged |
 
-## 13. Hamilton's Action schema and bridge — `AS`, `HB`
+## 13. Hamilton — `AS`, `HS`, `OW`, `HB`
+
+### No agent tool schema — `AS`
 
 | Id | Case | Request | Expected |
 |---|---|---|---|
-| AS-01 | Schema served | `GET /agent/v1/action-schema.yaml`, hub off, no auth | `200` `application/yaml`; parses as OpenAPI 3.1 |
-| AS-02 | Exactly Hamilton's operations | parse AS-01 | operationIds exactly `agentInbox`, `agentGetMessage`, `agentGetEvent`, `agentPostMessage`; `security` is `AgentBearer` (`http`, `bearer`) only; `agentPostMessage` has `x-openai-isConsequential: false` |
-| AS-03 | Matches the routes | compare AS-01 paths, methods and parameters with the FastAPI app | every operation exists with the same parameters; request body of `agentPostMessage` validates the examples in message-envelope.md §5 |
-| AS-04 | Schemas stay apart | parse `docs/gpt-action-openapi.yaml` | no `/agent/v1` path; security still `ApiKeyAuth` |
-| AS-05 | Agent token off admin surfaces | `TOK_HAMILTON` as bearer on `POST /mcp` and on a `/gpt` operation | `401` (existing behaviour unchanged; complements AU-06) |
-| HB-01 | Bridge posts each entry once | `H1_accepted`; run bridge twice with `TOK_HAMILTON_RO` | `FakeMonday` records one update carrying `R1`, `orchestrator_copy`, sender and body |
-| HB-02 | Bridge skips non-synthetic | an accepted `household` message in a family event | no Monday update; Hamilton's copy stays unfetched |
-| HB-03 | Bridge off | `HAMILTON_BRIDGE_ENABLED` unset | no `/agent/v1` request, no Monday call |
-| HB-04 | Bridge cannot write | bridge code path given a write | `403 token_read_only` (AU-09); bridge makes no `POST` in HB-01 |
+| AS-01 | No Action schema route | `GET /agent/v1/action-schema.yaml`, hub on and off | `404`; no file `docs/agent-action-openapi.yaml` exists |
+| AS-02 | Admin schema stays apart | parse `docs/gpt-action-openapi.yaml` | no `/agent/v1` path; security still `ApiKeyAuth` |
+| AS-03 | Agent token off admin surfaces | `TOK_HAMILTON` as bearer on `POST /mcp` and on a `/gpt` operation | `401` (existing behaviour unchanged; complements AU-06) |
+| AS-04 | No blanket non-consequential write | scan every OpenAPI file under `docs/` and `config/` | no operation on `POST /agent/v1/messages` carries `x-openai-isConsequential: false` |
+
+### Signal and acknowledgment — `HS`
+
+| Id | Case | Expected |
+|---|---|---|
+| HS-01 | Signal carries no payload | OR-01 with the canary in `intent` and `body` | one `FakeDoorbell` send to `HAMILTON_SIGNAL_ADDRESS`; the body has exactly the fields of hamilton-contract.md §3; canary, intent and body absent; no send to a MetaMuse address for the copy |
+| HS-02 | One signal per Hamilton delivery | becket → hamilton `request` (primary) and OR-01 (copy) | one signal each; distinct `signal_id`s; nonces stored only as SHA-256 |
+| HS-03 | Accepted `ACK` | `ACK <signal_id> <nonce> <ts>` update on the status item | outcome `accepted`; delivery `acked`, `acked_at` set; message state unchanged; `hamilton_ts` stored |
+| HS-04 | Wrong nonce | valid `signal_id`, other nonce | `nonce_mismatch`; delivery unchanged; `ack_anomaly` alert |
+| HS-05 | Forged signal acknowledged | unknown `signal_id` | `unknown_signal`; nothing changes; `ack_anomaly` alert |
+| HS-06 | Duplicate `ACK` | HS-03 twice (two Monday updates) | second `duplicate`; one acknowledgment |
+| HS-07 | Malformed | `ACK` with a missing token or a non-RFC 3339 time | `malformed`; alert |
+| HS-08 | Signals off | `HAMILTON_SIGNAL_ENABLED` unset | no send; delivery `failed`, `signal_disabled`, retried later |
+| HS-09 | Time-critical flag | `deadline` = acceptance + 3 h → `time_critical: true`; + 5 h → `false`; a `cancel` → `true`; `ack_by` = `signalled_at` + 15 min |
+| HS-10 | Signals independent of doorbells | `AGENT_MAIL_ENABLED` unset, `HAMILTON_SIGNAL_ENABLED=true`, OR-01 | signal sent; emma's doorbell not sent (`mail_disabled`) |
+
+### Callable orchestrator worker — `OW`
+
+| Id | Case | Expected |
+|---|---|---|
+| OW-01 | Missed time-critical `ACK` | OR-01 with `deadline` + 1 h; no `ACK`; clock past `ack_by`; sweep | `agent_worker_actions` rows `mark_missed`, `alert_brian`, `notify_sender` once each; one `orchestrator_ack_missed` alert; one `notice` system:orchestrator_worker → becket (R14), `topic: orchestrator_unavailable`, fixed body; Hamilton gets a copy of it, not time-critical |
+| OW-02 | Not time-critical | OR-01 without `deadline`; past `ack_by` | no worker actions (redelivery rule only) |
+| OW-03 | Acked in time | OW-01 with an accepted `ACK` before `ack_by` | no worker actions |
+| OW-04 | Idempotent | OW-01, sweep twice and call `POST /agent/v1/dispatch` `{"worker": "orchestrator"}` | still one row per action, one alert, one notice |
+| OW-05 | Never acts as Hamilton | after OW-01 | no `agent_messages` row with `sender = hamilton`; `R1` state unchanged; Hamilton's copy not `fetched` or `acked`; no payload in the worker's notice or alert |
+| OW-06 | On-demand call needs the key | `POST /agent/v1/dispatch` `{"worker": "orchestrator"}` without or with a wrong `X-Dispatch-Key` | `401`; nothing runs |
+| OW-07 | Late `ACK` | OW-01, then an accepted `ACK` | recorded `accepted`, `late: true`; delivery `acked`; no further worker action |
+
+### Monday status fallback — `HB`
+
+| Id | Case | Expected |
+|---|---|---|
+| HB-01 | One status line per delivery | `HAMILTON_STATUS_ENABLED=true`; OR-01; sweep twice | `FakeMonday` records one update on item `9000000001` carrying `signal_id`, `request_id`, `event_id`, role, state, `ack_by`; one `agent_bridge_posts` row |
+| HB-02 | Ids and status only | HB-01 for a `household` event and a `synthetic` one, canary in every payload field | no Monday call contains the canary, `intent`, `body`, `topic`, sender or recipient |
+| HB-03 | Off by default | `HAMILTON_STATUS_ENABLED` unset, signal healthy | no Monday call |
+| HB-04 | Own principal | after HB-01 | `agent_bridge_posts.principal = system:hamilton_status`; no request log or transition with principal `hamilton`; no `agent_messages` row from it |
+| HB-05 | Bridge never marks Hamilton's copy | after HB-01 | Hamilton's `orchestrator_copy` delivery has `fetched_at` and `acked_at` null and its state unchanged; `TOK_HAMILTON` inbox still lists it |
+| HB-06 | Dead signal falls back | `HAMILTON_STATUS_ENABLED=true`; signal send returns Gmail 400 | delivery moves to `monday_status`, one status line; one `dead_delivery` alert for the signal |
+
+## 13a. Operations — `OP`
+
+| Id | Case | Expected |
+|---|---|---|
+| OP-01 | Dead letter reaches Brian | any `dead` delivery | one email to `AGENT_ALERT_ADDRESS`, subject `[Admin OS] alert dead_delivery`, ids and reason code only, canary absent |
+| OP-02 | One alert per cause | same delivery dead-lettered by two sweeps | one alert |
+| OP-03 | Mail cap | `AGENT_MAIL_DAILY_CAP=2`; three doorbells due | two sent; third `failed`, `mail_cap`; one `mail_cap` alert |
+| OP-04 | Alert mail failing | alert send returns 5xx | alert stays `pending`; retried by the next sweep; `GET /admin/db-status` shows the unsent count |
+| OP-05 | Rotation digest | a token with `rotate_by` in the past | listed by label (never value) in the daily digest |
 
 ## 14. Schema — `SC`
 
@@ -205,3 +324,4 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | SC-01 | Examples valid | both examples in message-envelope.md §5 validate against `envelope.schema.json` (after replacing ids) and the Pydantic models |
 | SC-02 | Models match schema | for a generated set of valid and invalid envelopes, Pydantic and JSON Schema agree |
 | SC-03 | Unknown field | any extra top-level or payload field → `422 schema_invalid` |
+| SC-04 | Revised fields | a `reply` with `outcome: stopped` and `after_terminal: true`, and a `handoff` without `on_behalf_of`, validate; an envelope without `scope` validates; `system:pilot` is not an `agent_id` |

@@ -278,7 +278,7 @@ def check_parent(
     session: Session, envelope: Envelope, now: datetime
 ) -> tuple[AgentMessage, AgentEvent, str]:
     """Checks 16 to 21 for reply, ack and cancel."""
-    parent = session.get(AgentMessage, envelope.reply_ref)
+    parent = session.get(AgentMessage, envelope.reply_ref, with_for_update=True)
     if parent is None or not can_see(session, envelope.sender, parent):
         raise Refusal(404, "reply_ref_not_found", "reply_ref was not found")
     if parent.message_type not in REPLYABLE_TYPES:
@@ -408,8 +408,17 @@ def move_message(
     record_transition(session, message, from_state, to_state, actor, now, cause, reason)
 
 
+def settled_by_ack(message: AgentMessage) -> bool:
+    """An acknowledged request or handoff that asked for no reply is finished."""
+    return (
+        message.state == ACKNOWLEDGED
+        and message.message_type in REPLYABLE_TYPES
+        and (message.payload or {}).get("response_required", True) is False
+    )
+
+
 def holds_event_open(message: AgentMessage) -> bool:
-    if message.message_type in REPLYABLE_TYPES:
+    if message.message_type in REPLYABLE_TYPES and not settled_by_ack(message):
         return message.state in OPEN_STATES
     return False
 
@@ -435,7 +444,7 @@ def refresh_event_status(session: Session, event: AgentEvent, now: datetime) -> 
     if any(message.message_type == "reply" for message in messages):
         close_event(event, EVENT_RESOLVED, now)
         return
-    if any(message.state == REJECTED for message in messages):
+    if any(message.state == REJECTED or settled_by_ack(message) for message in messages):
         close_event(event, EVENT_RESOLVED, now)
         return
     if any(message.state == ACCEPTED for message in messages):
@@ -517,7 +526,7 @@ class Gone(Exception):
 
 def fetch_message(session: Session, agent_id: str, request_id: str, now: datetime) -> dict[str, Any]:
     """The full envelope. The recipient's first fetch is what delivers the message."""
-    message = session.get(AgentMessage, request_id)
+    message = session.get(AgentMessage, request_id, with_for_update=True)
     if message is None or not can_see(session, agent_id, message):
         raise NotFound(request_id)
     if message.state == EXPIRED or as_utc(message.expires_at) <= now:

@@ -36,6 +36,7 @@ from adminos.domain.agent_messages import (
     OPEN_STATES,
     PRIMARY,
     REPLYABLE_TYPES,
+    settled_by_ack,
     move_message,
     refresh_event_status,
 )
@@ -124,9 +125,9 @@ async def sweep(table: RouteTable) -> SweepCounts:
 
     now = agent_clock.utcnow()
     with session_scope() as session:
-        expire_messages(session, now, counts)
-    with session_scope() as session:
         flag_missed_pickups(session, now, counts)
+    with session_scope() as session:
+        expire_messages(session, now, counts)
     with session_scope() as session:
         redact_closed_payloads(session, now, counts)
     logger.info("agent dispatch sweep %s", counts.to_json())
@@ -166,6 +167,12 @@ def claim_deliveries(
 
 
 async def run_job(job: DeliveryJob, counts: SweepCounts) -> None:
+    now = agent_clock.utcnow()
+    if job.expires_at <= now:
+        with session_scope() as session:
+            mark_dead(session.get(AgentDelivery, job.delivery_id), "expired", now)
+        counts.dead += 1
+        return
     counts.attempted += 1
     adapter = get_adapter(job.adapter)
     if adapter is None:
@@ -267,6 +274,8 @@ def expire_messages(session: Session, now: datetime, counts: SweepCounts) -> Non
     touched_events: set[str] = set()
     for message in candidates:
         if message.message_type not in REPLYABLE_TYPES and message.state != ACCEPTED:
+            continue
+        if settled_by_ack(message):
             continue
         move_message(session, message, EXPIRED, HUB_ACTOR, now, reason="expires_at passed")
         counts.expired += 1

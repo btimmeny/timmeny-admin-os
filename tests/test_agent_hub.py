@@ -17,11 +17,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 import main
+from adminos.adapters.outbound import DeliveryJob
 from adminos.adapters.outbound.doorbell_email import DoorbellError, DoorbellRejected
 from adminos.db.engine import session_scope
-from adminos.db.models import AgentEvent, AgentMessage, AgentPrincipal
+from adminos.db.models import AgentDelivery, AgentEvent, AgentMessage, AgentPrincipal
 from adminos.domain import agent_messages
-from adminos.domain.agent_dispatch import sweep
+from adminos.domain.agent_dispatch import SweepCounts, run_job, sweep
 from adminos.domain.agent_routes import load_route_table
 from agent_hub_support import (
     API_KEY,
@@ -911,3 +912,59 @@ def test_transitions_are_audited(hub: Hub) -> None:
             ("accepted", "delivered", "emma"),
             ("delivered", "replied", "emma"),
         ]
+
+
+# Review fixes ---------------------------------------------------------------------------------
+
+
+def test_oversized_body_is_refused_before_it_is_read(hub: Hub) -> None:
+    before = written_rows()
+    response = hub.client.post(
+        "/agent/v1/messages",
+        content=b"x" * (64 * 1024 + 1),
+        headers={"Authorization": f"Bearer {TOKENS['becket']}", "Content-Type": "application/json"},
+    )
+    assert_refused(response, 413, "payload_too_large")
+    assert_nothing_written(hub, before)
+
+
+def test_job_that_waited_past_expiry_is_not_sent(hub: Hub) -> None:
+    hub.doorbell.failures = [DoorbellError("SYNTHETIC 503")]
+    expires = NOW + timedelta(minutes=10)
+    request_id = hub.h1_accepted(expires_at=iso(expires), deadline=iso(NOW + timedelta(minutes=5)))
+    with session_scope() as session:
+        delivery = session.scalar(
+            select(AgentDelivery).where(AgentDelivery.request_id == request_id, AgentDelivery.role == "primary")
+        )
+        job = DeliveryJob(delivery.id, request_id, "emma", "primary", delivery.adapter, "handoff", expires, EMMA_ADDRESS)
+
+    hub.advance(minutes=11)
+    asyncio.run(run_job(job, SweepCounts()))
+
+    assert hub.doorbell.calls == 1
+    assert deliveries(request_id)[("emma", "primary")]["state"] == "dead"
+
+
+def test_miss_is_flagged_when_expiry_lands_in_the_same_sweep(hub: Hub) -> None:
+    request_id = hub.h1_accepted(
+        deadline=iso(NOW + timedelta(minutes=30)), expires_at=iso(NOW + timedelta(minutes=40))
+    )
+    hub.advance(minutes=45)
+
+    counts = hub.dispatch().json()
+
+    assert (counts["pickup_missed"], counts["expired"]) == (1, 1)
+    assert deliveries(request_id)[("emma", "primary")]["pickup_missed_at"] is not None
+
+
+def test_ack_settles_a_handoff_that_asks_for_no_reply(hub: Hub) -> None:
+    payload = dict(h1()["payload"], response_required=False)
+    request_id = hub.submit("becket", h1(payload=payload))["request_id"]
+    assert hub.fetch("emma", request_id).status_code == 200
+
+    event_id = hub.submit("emma", ack(request_id))["event_id"]
+    assert event_status(event_id) == "resolved"
+
+    hub.advance(days=3)
+    hub.dispatch()
+    assert message_state(request_id) == "acknowledged"

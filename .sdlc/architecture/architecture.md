@@ -4,7 +4,7 @@
 **Owner:** Architect Bot, reviewed by Brian Timmeny
 **Service version at time of writing:** `0.6.0` (`main.py`)
 **Supporting documents:** [Agent communication hub](./agent-communication-hub.md)
-**Features:** [01 — Agent API contract](../feature/01-agent-api-contract/README.md)
+**Features:** [01 — Agent API contract](../feature/01-agent-api-contract/agent-api-contract.md)
 
 ## 1. What Admin OS is
 
@@ -116,7 +116,7 @@ Agent tokens are per principal and separate from `TIMMENY_OS_API_KEY`. The exist
 
 ## 4. Agent communication hub (summary)
 
-Full design: [agent-communication-hub.md](./agent-communication-hub.md). Contract: [feature 01](../feature/01-agent-api-contract/README.md).
+Full design: [agent-communication-hub.md](./agent-communication-hub.md). Contract: [feature 01](../feature/01-agent-api-contract/agent-api-contract.md).
 
 - One envelope for every agent message: `request_id`, `event_id`, `reply_ref`, `sender`, `recipient`, `message_type`, typed `payload`, `scope`, `data_classification`, `deadline`, `expires_at`, `dedupe_key`, `hop_count`.
 - **Event:** what Brian means by "that becomes a whole event". Saying "tell Emma this" to Hamilton or to Becket opens one event; every message that follows belongs to it. Hamilton is the orchestrator of every family event and receives a hub-generated read-only copy of every message in it that he did not send.
@@ -181,6 +181,8 @@ Agent bearer tokens are not environment variables. They are minted by an admin s
 
 ## 7. Deployment
 
+Admin OS, including the agent communication hub, deploys on Railway (Brian's decision, 2026-12-18). The hub is part of the existing `timmeny-admin-os` service, not a separate deployment; the only new Railway resource is the cron service below.
+
 ```mermaid
 flowchart TD
     GH["GitHub: btimmeny/timmeny-admin-os"] --> CI["GitHub Actions<br/>pytest + Postgres migration round-trip"]
@@ -215,7 +217,7 @@ flowchart TD
 | Document | What it holds |
 |---|---|
 | [agent-communication-hub.md](./agent-communication-hub.md) | Hub design: participants, events, orchestrator rule, transports, lifecycle, sequences |
-| [feature/01-agent-api-contract](../feature/01-agent-api-contract/README.md) | The buildable contract: envelope, routes, adapters, Hamilton and Monday boundaries, denial tests |
+| [feature/01-agent-api-contract](../feature/01-agent-api-contract/agent-api-contract.md) | The buildable contract: envelope, routes, adapters, Hamilton and Monday boundaries, denial tests |
 | [docs/50-Architecture.md](../../docs/50-Architecture.md) | Original target architecture and responsibility boundaries |
 | [docs/80-Monday-Architecture.md](../../docs/80-Monday-Architecture.md) | Monday responsibility boundary and integration principles |
 | [docs/adr/](../../docs/adr/README.md) | Accepted decisions ADR-0001 to ADR-0030 |

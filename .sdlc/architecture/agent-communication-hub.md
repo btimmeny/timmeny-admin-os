@@ -1,6 +1,6 @@
 # Agent Communication Hub
 
-**Status:** Designed for Admin OS v1.0, built by [feature 01](../feature/01-agent-api-contract/README.md)
+**Status:** Designed for Admin OS v1.0, built by [feature 01](../feature/01-agent-api-contract/agent-api-contract.md)
 **Parent:** [architecture.md](./architecture.md)
 
 ## 1. The goal in Brian's words

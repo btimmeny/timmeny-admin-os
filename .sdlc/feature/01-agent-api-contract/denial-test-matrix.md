@@ -1,6 +1,6 @@
 # Feature 01 — Denial Test Matrix
 
-**Parent:** [README.md](./README.md) · **Test file:** `tests/test_agent_hub.py` (plus `tests/test_agent_routes.py`, `tests/test_doorbell_email.py`, `tests/test_monday_webhook.py`)
+**Parent:** [agent-api-contract.md](./agent-api-contract.md) · **Test file:** `tests/test_agent_hub.py` (plus `tests/test_agent_routes.py`, `tests/test_doorbell_email.py`, `tests/test_monday_webhook.py`)
 
 Every row is an automated pytest case. All records are synthetic. No test reaches Gmail, Monday, MetaMuse or ChatGPT: adapters are replaced with recording fakes and HTTP is mocked the way the existing suite mocks Monday and Gmail.
 

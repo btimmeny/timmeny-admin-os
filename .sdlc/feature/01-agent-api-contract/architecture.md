@@ -1,6 +1,6 @@
 # Feature 01 — Architecture
 
-**Parent:** [README.md](./README.md) · **System:** [agent-communication-hub.md](../../architecture/agent-communication-hub.md)
+**Parent:** [agent-api-contract.md](./agent-api-contract.md) · **System:** [agent-communication-hub.md](../../architecture/agent-communication-hub.md)
 
 ## 1. Module layout
 

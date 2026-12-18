@@ -1,7 +1,7 @@
 # Feature 01 — Agent API Contract (AOS-B07)
 
 **Backlog item:** AOS-B07, Monday board *Admin OS Feature Backlog* (`18444769423`)
-**Status:** Specified, ready for Builder Bot
+**Status:** Specified, ready for Builder Bot · **Deploys on:** Railway (`timmeny-admin-os` service)
 **Architect:** Architect Bot · **Approver:** Brian Timmeny · **Verifier:** Verifier Bot · **Security review:** Security Bot
 **System context:** [architecture.md](../../architecture/architecture.md), [agent-communication-hub.md](../../architecture/agent-communication-hub.md)
 
@@ -13,6 +13,8 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 
 | Document | Contents |
 |---|---|
+| [plan.md](./plan.md) | Build sequence, Railway deployment, rollout through pilot P1, rollback |
+| [task.md](./task.md) | Builder Bot task list with tests and done criteria per task |
 | [architecture.md](./architecture.md) | Feature architecture: modules, data model, endpoints, validation pipeline, dispatcher, decisions |
 | [message-envelope.md](./message-envelope.md) | Canonical envelope, typed payloads, server-assigned fields, error codes |
 | [envelope.schema.json](./envelope.schema.json) | Machine-readable JSON Schema (Draft 2020-12) for a submitted envelope |
@@ -43,21 +45,9 @@ Brian can tell Hamilton or Becket "don't forget to tell Emma this" and it become
 - Agent-side configuration inside MetaMuse or ChatGPT beyond the contract they must honour.
 - Live data. Every test and pilot record is synthetic.
 
-## Build order for Builder Bot
+## Plan and tasks
 
-Each step is one PR with its tests; each leaves `pytest` green and the hub disabled by default (`AGENT_HUB_ENABLED=false`).
-
-| Step | Deliverable | Tests from the matrix |
-|---|---|---|
-| 1 | Migration `0015_agent_hub`, models, token mint script `scripts/mint_agent_token.py` | Migration round-trip in CI |
-| 2 | `config/agent-routes.yaml` + loader `adminos/domain/agent_routes.py` (startup refuses an invalid file) | `RT-*` |
-| 3 | Envelope models `adminos/domain/agent_envelope.py` matching `envelope.schema.json` | `SC-*` |
-| 4 | `require_agent_principal` in `adminos/api/agent_security.py`; `POST /agent/v1/messages` with the full validation pipeline; events and orchestrator copies; denials ledger | `AU-*`, `RO-*`, `DL-*`, `DU-*`, `HP-*`, `ST-*`, `OR-*` |
-| 5 | Inbox, fetch, event timeline endpoints | `FE-*` |
-| 6 | Adapter interface, `pull`, `sink`, dispatcher, `POST /agent/v1/dispatch` | `DS-*` |
-| 7 | `doorbell_email` adapter `adminos/adapters/outbound/doorbell_email.py` | `DB-*` |
-| 8 | Monday webhook intake and `monday_graphql` adapter | `MW-*`, `MO-*` |
-| 9 | `.env.example`, README API section, `docs/adr/ADR-0031` from the decisions in [architecture.md](./architecture.md#decisions) | — |
+[plan.md](./plan.md) is how this feature gets built, deployed on Railway and rolled out; [task.md](./task.md) is the task list Builder Bot works through and checks off.
 
 ## Acceptance criteria
 

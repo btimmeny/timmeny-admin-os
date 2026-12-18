@@ -1,6 +1,6 @@
 # Feature 01 — Hamilton HTTPS Contract and Pilot P1
 
-**Parent:** [README.md](./README.md) · **Routes:** R01–R04, R07–R11 in [route-permissions.md](./route-permissions.md)
+**Parent:** [agent-api-contract.md](./agent-api-contract.md) · **Routes:** R01–R04, R07–R11 in [route-permissions.md](./route-permissions.md)
 
 Hamilton is a ChatGPT Dot with scheduled and event-triggered background runs. He verifies his own results and can write without a click when the write is authorized and the runtime permits it. His unattended write path to Railway is **not verified**, so every route on which he writes to another principal ships behind gate `pilot_hamilton_write` until pilot P1 passes.
 

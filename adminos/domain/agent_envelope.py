@@ -23,7 +23,9 @@ from pydantic import (
 )
 
 
-AgentId = Literal["hamilton", "becket", "emma", "devin", "system:monday", "system:pilot"]
+AgentId = Literal[
+    "hamilton", "becket", "emma", "devin", "system:monday", "system:pilot", "system:pilot_denied"
+]
 MessageType = Literal["request", "handoff", "reply", "ack", "notice", "cancel"]
 Scope = Literal[
     "family.coordination",

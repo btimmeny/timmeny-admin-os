@@ -1,6 +1,7 @@
 """Mint or revoke an agent hub token.
 
-    python scripts/mint_agent_token.py hamilton --label "hamilton 2026-12"
+    python scripts/mint_agent_token.py hamilton --label hamilton-action
+    python scripts/mint_agent_token.py hamilton --label hamilton-bridge --read-only
     python scripts/mint_agent_token.py --revoke <token id>
 
 The raw token is printed once and never stored; only its SHA-256 is. Store it
@@ -26,6 +27,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("agent_id", nargs="?", help="hamilton, becket, emma or devin")
     parser.add_argument("--label", default=None)
+    parser.add_argument("--read-only", action="store_true", help="may read but never submit messages")
     parser.add_argument("--revoke", metavar="TOKEN_ID", default=None)
     arguments = parser.parse_args()
 
@@ -48,7 +50,7 @@ def main() -> int:
         sync_principals(session, table)
         token = generate_token(arguments.agent_id)
         try:
-            row = store_token(session, arguments.agent_id, token, arguments.label, now)
+            row = store_token(session, arguments.agent_id, token, arguments.label, now, arguments.read_only)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 1

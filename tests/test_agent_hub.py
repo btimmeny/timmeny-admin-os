@@ -30,6 +30,7 @@ from agent_hub_support import (
     EMMA_ADDRESS,
     H1_INTENT,
     NOW,
+    TOK_HAMILTON_RO,
     TOK_REVOKED,
     TOKENS,
     UNKNOWN_REQUEST_ID,
@@ -304,6 +305,9 @@ RO_CASES = [
         "classification_denied",
     ),
     ("RO-12", "hamilton", lambda: fresh("handoff", "hamilton", "emma", "family.handoff"), False, 403, "route_gated"),
+    ("RO-14", "hamilton", lambda: fresh("notice", "hamilton", "system:pilot_denied", "pilot.synthetic"), False, 403, "route_gated"),
+    ("RO-15", "hamilton", lambda: fresh("notice", "hamilton", "system:pilot_denied", "pilot.synthetic"), True, 403, "route_gated"),
+    ("RO-16", "becket", lambda: fresh("notice", "becket", "system:pilot_denied", "pilot.synthetic"), True, 403, "route_denied"),
 ]
 
 
@@ -968,3 +972,64 @@ def test_ack_settles_a_handoff_that_asks_for_no_reply(hub: Hub) -> None:
     hub.advance(days=3)
     hub.dispatch()
     assert message_state(request_id) == "acknowledged"
+
+
+# Read-only tokens and the denial probe (PR #49) ------------------------------------------------
+
+
+def test_au09_read_only_token_cannot_send(hub: Hub) -> None:
+    before = written_rows()
+    response = hub.post(None, fresh("notice", "hamilton", "system:pilot", "pilot.synthetic"), token=TOK_HAMILTON_RO)
+    assert_refused(response, 403, "token_read_only")
+    assert_nothing_written(hub, before)
+    assert denials()[-1]["reason_code"] == "token_read_only"
+
+
+def test_au10_read_only_token_can_read(hub: Hub, caplog) -> None:
+    request_id = hub.h1_accepted()
+    headers = {"Authorization": f"Bearer {TOK_HAMILTON_RO}"}
+    with caplog.at_level(logging.INFO):
+        inbox = hub.client.get("/agent/v1/inbox", params={"include_copies": "true"}, headers=headers)
+        fetched = hub.client.get(f"/agent/v1/messages/{request_id}", headers=headers)
+    assert (inbox.status_code, fetched.status_code) == (200, 200)
+    assert deliveries(request_id)[("hamilton", "orchestrator_copy")]["state"] == "fetched"
+    assert message_state(request_id) == "accepted"
+    assert "principal=hamilton token_label=hamilton-bridge" in caplog.text
+
+
+def test_au11_token_label_is_logged_and_the_token_is_not(hub: Hub, caplog) -> None:
+    with caplog.at_level(logging.INFO):
+        hub.submit("becket", h1())
+        hub.post(None, fresh("notice", "hamilton", "system:pilot", "pilot.synthetic"), token=TOK_HAMILTON_RO)
+    assert "principal=becket token_label=synthetic" in caplog.text
+    assert "principal=hamilton token_label=hamilton-bridge" in caplog.text
+    for secret in (TOKENS["becket"], TOK_HAMILTON_RO, "Bearer"):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/review/start"])
+def test_as05_agent_bearer_is_refused_on_admin_surfaces(hub: Hub, path: str) -> None:
+    response = hub.client.post(path, json={}, headers={"Authorization": f"Bearer {TOKENS['hamilton']}"})
+    assert response.status_code == 401
+
+
+def test_rt08_no_adapter_no_send(hub: Hub) -> None:
+    request_id = hub.h1_accepted()
+    calls = hub.doorbell.calls
+    with session_scope() as session:
+        probe = AgentDelivery(
+            request_id=request_id,
+            agent_id="system:pilot_denied",
+            role="primary",
+            adapter="none",
+            state="pending",
+            attempts=0,
+            next_attempt_at=NOW,
+        )
+        session.add(probe)
+
+    hub.dispatch()
+
+    delivery = deliveries(request_id)[("system:pilot_denied", "primary")]
+    assert (delivery["state"], delivery["error_code"]) == ("dead", "no_adapter")
+    assert hub.doorbell.calls == calls

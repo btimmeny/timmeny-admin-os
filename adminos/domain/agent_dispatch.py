@@ -176,7 +176,7 @@ async def run_job(job: DeliveryJob, counts: SweepCounts) -> None:
     counts.attempted += 1
     adapter = get_adapter(job.adapter)
     if adapter is None:
-        result = AdapterResult(DeliveryOutcome.FAILED, error_code="unknown_adapter")
+        result = AdapterResult(DeliveryOutcome.FAILED, error_code="no_adapter")
     else:
         try:
             result = await adapter.deliver(job)

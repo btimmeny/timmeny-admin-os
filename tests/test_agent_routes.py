@@ -31,9 +31,9 @@ def shipped() -> dict[str, Any]:
 def test_rt01_shipped_file_loads() -> None:
     table = load_route_table(SHIPPED_ROUTES)
     ids = [route.route_id for route in table.routes]
-    assert len(ids) == 11
-    assert len(set(ids)) == 11
-    assert table.gates == {"pilot_hamilton_write": False}
+    assert len(ids) == 12
+    assert len(set(ids)) == 12
+    assert table.gates == {"pilot_hamilton_write": False, "pilot_denied_probe": False}
     assert table.orchestrator_for("family.handoff") == "hamilton"
     assert table.orchestrator_for("engineering.request") is None
 
@@ -89,6 +89,10 @@ def test_rt04_no_family_scope_on_a_devin_route() -> None:
         parse_route_table(document)
 
 
+def route(document: dict[str, Any], route_id: str) -> dict[str, Any]:
+    return next(r for r in document["routes"] if r["id"] == route_id)
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -102,6 +106,12 @@ def test_rt04_no_family_scope_on_a_devin_route() -> None:
         lambda d: d["principals"]["becket"].pop("address"),
         lambda d: d.update({"version": 2}),
         lambda d: d["gates"].update({"pilot_hamilton_write": "yes"}),
+        lambda d: d["gates"].update({"pilot_denied_probe": True}),
+        lambda d: d["routes"].append(dict(route(d, "R12"), id="R13", **{"from": "becket"})),
+        lambda d: route(d, "R12").pop("gate"),
+        lambda d: route(d, "R12").update({"gate": "pilot_hamilton_write"}),
+        lambda d: d["principals"]["system:pilot_denied"].update({"adapter": "sink"}),
+        lambda d: d["principals"]["devin"].update({"adapter": "none"}),
     ],
     ids=[
         "repeated-id",
@@ -114,6 +124,12 @@ def test_rt04_no_family_scope_on_a_devin_route() -> None:
         "doorbell-without-address",
         "unknown-version",
         "gate-not-boolean",
+        "rt06-probe-gate-on",
+        "rt07-second-probe-route",
+        "rt07-probe-route-ungated",
+        "rt07-probe-route-other-gate",
+        "rt07-probe-given-an-adapter",
+        "rt07-adapter-none-elsewhere",
     ],
 )
 def test_loader_refuses_malformed_files(mutate) -> None:

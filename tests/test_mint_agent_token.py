@@ -56,3 +56,13 @@ def test_revoke(hub, monkeypatch, capsys) -> None:
 
     assert run(monkeypatch, "--revoke", token_id) == 0
     assert hub.client.get("/agent/v1/inbox", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_read_only_token_reads_but_cannot_send(hub, monkeypatch, capsys) -> None:
+    assert run(monkeypatch, "hamilton", "--label", "hamilton-bridge", "--read-only") == 0
+    token = next(line.split()[-1] for line in capsys.readouterr().out.splitlines() if line.startswith("token:"))
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert hub.client.get("/agent/v1/inbox", headers=headers).status_code == 200
+    refused = hub.client.post("/agent/v1/messages", json={}, headers=headers)
+    assert (refused.status_code, refused.json()["error"]["code"]) == (403, "token_read_only")

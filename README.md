@@ -445,8 +445,8 @@ If one update fails, the service keeps processing the rest and reports the per-i
 
 The one place Hamilton, Becket, Emma and Devin exchange messages; no agent talks to another directly. Off unless `AGENT_HUB_ENABLED=true` (every route answers `503 hub_disabled`), and it needs `DATABASE_URL`. Contract: `.sdlc/feature/01-agent-api-contract/`.
 
-- **Auth.** Each agent holds its own bearer token (`python scripts/mint_agent_token.py <agent>`; only the SHA-256 is stored). `TIMMENY_OS_API_KEY` is not accepted here, and agent tokens are not accepted anywhere else.
-- **Routes.** `config/agent-routes.yaml` is deny-by-default. A `family.*` message Hamilton is not party to gets an `orchestrator_copy` to Hamilton in the same transaction. Hamilton's writes to Becket, Emma and `system:monday` stay behind the `pilot_hamilton_write` gate (off).
+- **Auth.** Each agent holds its own bearer token (`python scripts/mint_agent_token.py <agent>`; only the SHA-256 is stored). `TIMMENY_OS_API_KEY` is not accepted here, and agent tokens are not accepted anywhere else. A token minted `--read-only` can read but gets `403 token_read_only` on submit.
+- **Routes.** `config/agent-routes.yaml` is deny-by-default. A `family.*` message Hamilton is not party to gets an `orchestrator_copy` to Hamilton in the same transaction. Hamilton's writes to Becket, Emma and `system:monday` stay behind the `pilot_hamilton_write` gate (off). R12 to `system:pilot_denied` is pilot P1's denial probe: its gate `pilot_denied_probe` can never be turned on, and the principal has no adapter.
 - **Delivery.** Hamilton and Devin pull. Becket and Emma get a doorbell email (request id only, from the `AGENT_MAIL_*` account, `AGENT_MAIL_ENABLED`) and fetch over HTTPS.
 
 | Method and path | Purpose |

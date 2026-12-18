@@ -56,6 +56,7 @@ def upgrade() -> None:
         ),
         sa.Column("token_sha256", sa.String(length=64), nullable=False, unique=True),
         sa.Column("label", sa.String(length=255), nullable=True),
+        sa.Column("read_only", sa.Boolean(), nullable=False, server_default=sa.false()),
         created("created_at"),
         timestamp("last_used_at"),
         timestamp("revoked_at"),

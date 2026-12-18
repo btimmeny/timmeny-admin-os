@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -1020,6 +1021,9 @@ class AgentToken(Base):
     )
     token_sha256: Mapped[str] = mapped_column(String(DIGEST_LENGTH), nullable=False, unique=True)
     label: Mapped[str | None] = mapped_column(String(SHORT_TEXT_LENGTH))
+    read_only: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     created_at: Mapped[datetime] = created_at_column()
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

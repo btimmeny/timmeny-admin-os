@@ -40,6 +40,7 @@ EMMA_ADDRESS = "emma@synthetic.example"
 AGENTS = ("hamilton", "becket", "emma", "devin")
 TOKENS = {agent: f"aos_{agent}_SYNTHETIC" + "0" * 40 for agent in AGENTS}
 TOK_REVOKED = "aos_becket_SYNTHETICREVOKED" + "0" * 30
+TOK_HAMILTON_RO = "aos_hamilton_SYNTHETICREADONLY" + "0" * 30
 CANARY = "SYNTHETIC-CANARY-7731"
 H1_INTENT = "SYNTHETIC-0001 form due Friday"
 H1_DEDUPE_KEY = "becket:handoff:synthetic-0001"
@@ -267,6 +268,7 @@ def start_hub(tmp_path: Path, monkeypatch: Any) -> Hub:
         sync_principals(session, load_route_table())
         for agent, token in TOKENS.items():
             store_token(session, agent, token, "synthetic", NOW)
+        store_token(session, "hamilton", TOK_HAMILTON_RO, "hamilton-bridge", NOW, read_only=True)
         revoked = store_token(session, "becket", TOK_REVOKED, "synthetic revoked", NOW)
         revoked.revoked_at = NOW
     return hub

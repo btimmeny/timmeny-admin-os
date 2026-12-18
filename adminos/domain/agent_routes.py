@@ -18,7 +18,7 @@ from adminos.config import get_agent_routes_path
 
 DEFAULT_ROUTES_PATH = Path(__file__).resolve().parents[2] / "config" / "agent-routes.yaml"
 
-AGENT_IDS = ("hamilton", "becket", "emma", "devin", "system:monday", "system:pilot")
+AGENT_IDS = ("hamilton", "becket", "emma", "devin", "system:monday", "system:pilot", "system:pilot_denied")
 MESSAGE_TYPES = ("request", "handoff", "reply", "ack", "notice", "cancel")
 SCOPES = (
     "family.coordination",
@@ -29,7 +29,10 @@ SCOPES = (
 )
 CLASSIFICATIONS = ("household", "engineering", "synthetic")
 PRINCIPAL_KINDS = ("agent", "system")
-ADAPTERS = ("pull", "doorbell_email", "monday_graphql", "sink")
+ADAPTERS = ("pull", "doorbell_email", "monday_graphql", "sink", "none")
+DENIAL_PROBE = "system:pilot_denied"
+DENIAL_PROBE_ROUTE = "R12"
+DENIAL_PROBE_GATE = "pilot_denied_probe"
 DEVIN = "devin"
 HOUSEHOLD = "household"
 ENGINEERING_SCOPE = "engineering.request"
@@ -148,6 +151,7 @@ def parse_route_table(raw: Any) -> RouteTable:
     scopes = parse_scopes(raw.get("scopes"), principals)
     routes = parse_routes(raw.get("routes"), principals, scopes, gates)
     check_invariants(scopes, routes)
+    check_denial_probe(gates, routes)
     return RouteTable(gates=gates, principals=principals, scopes=scopes, routes=routes)
 
 
@@ -182,6 +186,8 @@ def parse_principals(raw: Any) -> dict[str, Principal]:
             raise RouteConfigError(f"Principal {agent_id} has an unknown adapter {adapter!r}.")
         if (kind == "system") != agent_id.startswith("system:"):
             raise RouteConfigError(f"Principal {agent_id} has the wrong kind.")
+        if (adapter == "none") != (agent_id == DENIAL_PROBE):
+            raise RouteConfigError(f"Only {DENIAL_PROBE} has adapter none, and it has no other.")
         if adapter == "doorbell_email" and not (spec.get("address") or spec.get("address_env")):
             raise RouteConfigError(f"Principal {agent_id} needs an address or address_env.")
         principals[agent_id] = Principal(
@@ -291,3 +297,16 @@ def check_invariants(scopes: dict[str, ScopeRule], routes: tuple[Route, ...]) ->
                 raise RouteConfigError(
                     f"Route {route.route_id} would let household data reach devin via {scope}."
                 )
+
+
+def check_denial_probe(gates: dict[str, bool], routes: tuple[Route, ...]) -> None:
+    """The pilot P1 denial probe can never deliver: its gate stays off and R12 is its only route."""
+    if gates.get(DENIAL_PROBE_GATE, False) is not False:
+        raise RouteConfigError(f"Gate {DENIAL_PROBE_GATE} must stay false.")
+    for route in routes:
+        if DENIAL_PROBE not in (route.sender, route.recipient):
+            continue
+        if route.route_id != DENIAL_PROBE_ROUTE or route.gate != DENIAL_PROBE_GATE:
+            raise RouteConfigError(
+                f"Only {DENIAL_PROBE_ROUTE}, gated by {DENIAL_PROBE_GATE}, may name {DENIAL_PROBE}."
+            )

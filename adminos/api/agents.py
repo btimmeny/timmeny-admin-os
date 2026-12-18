@@ -102,7 +102,10 @@ async def post_message(
                 now = agent_clock.utcnow()
                 sync_principals(session, table)
                 principal = None
-                principal = authenticate(session, authorization, now)
+                caller = authenticate(session, authorization, now)
+                principal = caller.agent_id
+                if caller.read_only:
+                    raise Refusal(403, "token_read_only", "a read-only token cannot submit messages")
                 receipt = submit_message(session, table, principal, body, now)
             break
         except Refusal as refusal:
@@ -132,7 +135,7 @@ def authenticated_read(authorization: str | None, read) -> JSONResponse:
         with session_scope() as session:
             now = agent_clock.utcnow()
             sync_principals(session, table)
-            principal = authenticate(session, authorization, now)
+            principal = authenticate(session, authorization, now).agent_id
             return JSONResponse(content=read(session, principal, now))
     except Refusal as refusal:
         return error_response(refusal.status, refusal.code, refusal.message)

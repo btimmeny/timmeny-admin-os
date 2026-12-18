@@ -50,7 +50,7 @@ stateDiagram-v2
 
 - `notify` returns `NOTIFIED` immediately and does nothing else: the delivery appears in `GET /agent/v1/inbox`.
 - Hamilton and Devin poll on their own schedules. No callback URL is stored or called; neither agent has to expose an endpoint.
-- Hamilton polls by calling `agent_inbox(include_copies=true)` on `POST /agent/v1/mcp` at the start of each scheduled ChatGPT Dot run ([hamilton-contract.md §3](./hamilton-contract.md#3-polling-and-wake-ups)). No Railway worker polls on his behalf.
+- Hamilton polls by calling `agentInbox(include_copies=true)` through his GPT Action at the start of each scheduled ChatGPT Dot run ([hamilton-contract.md §4](./hamilton-contract.md#4-polling-and-wake-ups)). No Railway worker polls on his behalf unless pilot P1 turns on the read-only bridge (path B), which is not an adapter: it reads as Hamilton and posts to his Monday item.
 
 ## 4. `doorbell_email` — Becket and Emma (MetaMuse Doorbell + Pull)
 

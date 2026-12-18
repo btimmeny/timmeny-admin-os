@@ -22,7 +22,7 @@ flowchart LR
     T3 --> T4["T4 submit + pipeline + orchestrator copy"]
     T4 --> T5["T5 inbox / fetch / events"]
     T5 --> T6["T6 adapters + dispatcher"]
-    T5 --> T10["T10 agent MCP endpoint"]
+    T5 --> T10["T10 Action schema + read-only tokens"]
     T6 --> T7["T7 doorbell email"]
     T6 --> T8["T8 Monday webhook + writes"]
     T7 --> T9["T9 docs + ADR-0031"]
@@ -46,7 +46,7 @@ The hub ships in the existing Railway service; deploys keep the current pipeline
 | `EMMA_MAIL_ADDRESS` | When Q1 is answered | Brian |
 | `MONDAY_WEBHOOK_PATH_TOKEN` | Before R4 | Brian |
 
-Agent tokens are never Railway variables. Brian mints each with `scripts/mint_agent_token.py <agent_id>` (run through `railway run`) and pastes it once into that agent's secret storage; for Hamilton that is the authentication setting of his Custom MCP Connector for `https://<railway-host>/agent/v1/mcp`, never his instructions or chat.
+Agent tokens are not Railway variables. Brian mints each with `scripts/mint_agent_token.py <agent_id>` (run through `railway run`) and pastes it once into that agent's secret storage; for Hamilton that is the Bearer API key of his GPT Action in GPT Builder, never his instructions or chat. The one exception is path B of [hamilton-contract.md §1](./hamilton-contract.md#1-connection-paths): if Brian turns on the bridge, its read-only `hamilton-bridge` token lives in `AGENT_TOKEN_HAMILTON` on the bridge service, alongside `HAMILTON_BRIDGE_ENABLED` and `HAMILTON_BRIDGE_MONDAY_ITEM_ID`.
 
 ## 4. Rollout
 
@@ -56,8 +56,8 @@ Each stage is entered only after the previous one is verified by Verifier Bot an
 |---|---|---|---|---|
 | R0 Built | all off | nobody | none | All tasks merged; full suite and migration round-trip green; Security Bot review done |
 | R1 Hub on | `AGENT_HUB_ENABLED=true`, cron on | Verifier Bot with test tokens | synthetic | Denial smoke set (AU-01, AU-03, RO-01, RO-03, DU-01, HP-01, ST-01) against Railway returns the expected codes; test tokens revoked after |
-| R2 Pilot P1 | gate still off; `AGENT_MAIL_ENABLED=false` | Hamilton → `system:pilot` and `system:pilot_denied` over `/agent/v1/mcp` | synthetic | [Pilot P1](./hamilton-contract.md#7-pilot-p1--unattended-railway-write-path), read-first: phase A proves one unattended `agent_inbox`/`agent_get_message` of a synthetic copy from a Becket → Emma handoff (R05); only then phase B's three write runs. Ends **Pass**, or **Attended-only** and Brian decides |
-| R3 Doorbell on | `AGENT_MAIL_ENABLED=true` | Becket ↔ Emma | synthetic | One synthetic `handoff` becket → emma: doorbell arrives with `request_id` only, Emma fetches, acks and replies over HTTPS, Hamilton's copy is in his inbox (read with `agent_inbox`) |
+| R2 Pilot P1 | gate still off; `AGENT_MAIL_ENABLED=false` | Hamilton → `system:pilot` and `system:pilot_denied` through his GPT Action | synthetic | [Pilot P1](./hamilton-contract.md#8-pilot-p1--unattended-railway-write-path), read-first: phase A proves one unattended `agentInbox`/`agentGetMessage` of a synthetic copy from a Becket → Emma handoff (R05); only then phase B's three write runs. Ends **Pass**, or **Attended-only** / **Bridge read-only** and Brian decides |
+| R3 Doorbell on | `AGENT_MAIL_ENABLED=true` | Becket ↔ Emma | synthetic | One synthetic `handoff` becket → emma: doorbell arrives with `request_id` only, Emma fetches, acks and replies over HTTPS, Hamilton's copy is in his inbox (read with `agentInbox`) |
 | R4 Hamilton writes | gate `pilot_hamilton_write: true` by a PR Brian merges; Monday webhook registered | all routes | synthetic, then household once Brian says so | A synthetic "tell Emma this" from Hamilton and from Becket each produce one event with Hamilton as orchestrator; a synthetic Monday create from Hamilton is verified |
 
 Pilot P1 runs before the doorbell is switched on so that mail is off for the whole pilot. Moving to household data after R4 is Brian's decision alone.
@@ -68,7 +68,8 @@ Pilot P1 runs before the doorbell is switched on so that mail is off for the who
 |---|---|---|
 | Any hub misbehaviour | `AGENT_HUB_ENABLED=false` | `/agent/v1` returns 503; nothing is lost; existing Admin OS unaffected |
 | Doorbell problems | `AGENT_MAIL_ENABLED=false` | Messages wait; Becket/Emma can still poll |
-| Hamilton misbehaving | Revoke his token (cuts REST and `/agent/v1/mcp` alike), or set the gate back to `false` by PR | His sends refused; he still could read until the token is revoked |
+| Hamilton misbehaving | Revoke his `hamilton-action` token, or set the gate back to `false` by PR | His sends refused; he still could read until the token is revoked |
+| Bridge misbehaving (path B) | `HAMILTON_BRIDGE_ENABLED=false`, revoke the `hamilton-bridge` token | Monday updates stop; Hamilton's Action unaffected |
 | Monday webhook noise | Delete the webhook on the board | Notices stop; outbound writes unaffected |
 | Bad migration | Pre-deploy fails and Railway keeps the previous deploy; `alembic downgrade 0014` if needed (round-trip tested in CI) | Agent tables removed |
 
@@ -77,8 +78,10 @@ Pilot P1 runs before the doorbell is switched on so that mail is off for the who
 | Risk | Mitigation |
 |---|---|
 | Hamilton's unattended write path does not work | Gate stays off; family handoffs from Becket still work and Hamilton still sees them |
-| ChatGPT forces click approval on MCP writes in scheduled runs | Attended-only fallback: scheduled runs stay read-only and still receive every `orchestrator_copy`; Hamilton writes in attended turns ([hamilton-contract.md §6](./hamilton-contract.md#6-unattended-writes-and-the-attended-only-fallback)) |
-| ChatGPT connector cannot hold a static bearer header | P1 does not start; transport goes back to the Architect; the token never moves into a prompt |
+| ChatGPT forces click approval on Action writes in scheduled runs | Attended-only fallback: scheduled runs stay read-only and still receive every `orchestrator_copy`; Hamilton writes in attended turns ([hamilton-contract.md §7](./hamilton-contract.md#7-unattended-writes-and-the-attended-only-fallback)) |
+| Scheduled Dot runs cannot call GPT Actions | Path B: read-only Railway bridge to Hamilton's Monday item, after Brian approves; writes stay attended ([hamilton-contract.md §1](./hamilton-contract.md#1-connection-paths)) |
+| GPT Builder cannot store a Bearer API key for the Action | P1 does not start; transport goes back to the Architect; the token never moves into a prompt |
+| Bridge copies message bodies into Monday | Synthetic only until Security Bot reviews and Brian approves household traffic; bridge skips anything else |
 | P1 denial step reaches a real agent | It cannot: the probe targets `system:pilot_denied` (adapter `none`, gate permanently off) with mail off |
 | Doorbell email lands in spam or is delayed | Becket and Emma poll the inbox every 15 minutes (Q3) |
 | Gmail refresh token expires | OAuth client in production status; DB-04/DB-07 surface `gmail_auth` as `dead` deliveries visible in the event timeline |

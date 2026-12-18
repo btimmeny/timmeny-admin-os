@@ -110,6 +110,7 @@ Emma's reply:
 | 401 | `missing_token` | No bearer |
 | 401 | `invalid_token` | Bearer unknown, revoked or altered |
 | 403 | `principal_disabled` | Principal switched off |
+| 403 | `token_read_only` | A read-only token (Hamilton's bridge) tried to submit a message |
 | 403 | `sender_mismatch` | Body `sender` is not the token's principal |
 | 403 | `route_denied` | No route for sender → recipient and message type |
 | 403 | `scope_denied` | Route does not allow the scope |
@@ -130,5 +131,3 @@ Emma's reply:
 | 503 | `hub_disabled` | Hub off or database not configured |
 
 Clients retry only `429`, `503` and network failures, always with the same `dedupe_key`. Every other code is final.
-
-On `POST /agent/v1/mcp` the same codes apply: `401`, and `503 hub_disabled`, answer the HTTP request itself; every other code comes back in the tool result as `isError: true` with `structuredContent` `{"error": {...}, "http_status": <code>}` ([architecture.md §3.1](./architecture.md#31-agent-mcp-endpoint-post-agentv1mcp)).

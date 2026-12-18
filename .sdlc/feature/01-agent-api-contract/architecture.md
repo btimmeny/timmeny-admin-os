@@ -10,8 +10,8 @@ New code follows the existing split: routers in `adminos/api/`, rules in `admino
 |---|---|
 | `adminos/api/agents.py` | Router `prefix="/agent/v1"`: messages, inbox, fetch, events, dispatch |
 | `adminos/api/agent_security.py` | `require_agent_principal` dependency: bearer → principal, fail closed |
-| `adminos/api/agent_mcp.py` | `POST /agent/v1/mcp`: stateless Streamable HTTP MCP endpoint for agents, the transport pattern of `adminos/api/mcp.py` behind `require_agent_principal` (§3.1) |
-| `adminos/mcp/agent_tools.py` | The four agent MCP tools; each calls the same service function as its `/agent/v1` REST route and passes the token's principal |
+| `docs/agent-action-openapi.yaml` | OpenAPI 3.1 schema for Hamilton's GPT Action over the four `/agent/v1` routes he uses, served at `GET /agent/v1/action-schema.yaml` (§3.1) |
+| `adminos/workers/hamilton_bridge.py` | Path B only: Railway cron worker that reads Hamilton's inbox with a read-only token and posts entries to his Monday item (§3.2); built only if P1 phase A needs it |
 | `adminos/api/webhooks.py` | `POST /webhooks/monday/{path_token}` |
 | `adminos/domain/agent_envelope.py` | Pydantic models for the envelope and typed payloads ([message-envelope.md](./message-envelope.md)) |
 | `adminos/domain/agent_routes.py` | Loads and validates `config/agent-routes.yaml`; `authorize(sender, recipient, message_type, scope, classification)` |
@@ -23,7 +23,7 @@ New code follows the existing split: routers in `adminos/api/`, rules in `admino
 | `config/agent-routes.yaml` | Route table ([agent-routes.yaml](./agent-routes.yaml)) |
 | `scripts/mint_agent_token.py` | Mints a token for a principal, prints it once, stores its SHA-256 |
 
-`/agent/v1` is mounted from `main.py` with `app.include_router(agents_router)`, `app.include_router(agent_mcp_router)` and `app.include_router(webhooks_router)`. The agent token dependency is the only authentication on `/agent/v1`; `require_api_key` is not accepted there, and agent tokens are not accepted by `require_api_key`.
+`/agent/v1` is mounted from `main.py` with `app.include_router(agents_router)` and `app.include_router(webhooks_router)`. The agent token dependency is the only authentication on `/agent/v1`; `require_api_key` is not accepted there, and agent tokens are not accepted by `require_api_key`.
 
 ## 2. Data model (migration `0015_agent_hub`)
 
@@ -41,7 +41,7 @@ erDiagram
 | Table | Columns | Constraints |
 |---|---|---|
 | `agent_principals` | `agent_id` PK, `kind` (`agent`/`system`), `display_name`, `enabled`, `created_at` | Seeded from the routes file at startup (upsert; never deletes) |
-| `agent_tokens` | `id`, `agent_id` FK, `token_sha256` (64 hex), `label`, `created_at`, `last_used_at`, `revoked_at` | `token_sha256` unique; system principals have no tokens |
+| `agent_tokens` | `id`, `agent_id` FK, `token_sha256` (64 hex), `label`, `read_only` (bool, default `false`), `created_at`, `last_used_at`, `revoked_at` | `token_sha256` unique; system principals have no tokens |
 | `agent_events` | `event_id` PK, `scope`, `orchestrator_agent_id` (nullable for non-family scopes), `opened_by`, `status` (`open`/`resolved`/`expired`/`cancelled`), `message_count`, `opened_at`, `closed_at` | |
 | `agent_messages` | `request_id` PK, `event_id` FK, `reply_ref` FK nullable, `sender`, `recipient`, `message_type`, `scope`, `data_classification`, `payload` JSON, `payload_sha256`, `dedupe_key`, `hop_count`, `deadline`, `expires_at`, `state`, `created_at`, `updated_at`, `payload_redacted_at` | `UNIQUE(sender, dedupe_key)`; index `(recipient, state)`, `(event_id, created_at)` |
 | `agent_deliveries` | `id`, `request_id` FK, `agent_id`, `role` (`primary`/`orchestrator_copy`), `adapter`, `state` (`pending`/`notified`/`fetched`/`failed`/`dead`), `attempts`, `next_attempt_at`, `last_error_code`, `notified_at`, `fetched_at` | `UNIQUE(request_id, agent_id, role)`; index `(state, next_attempt_at)` |
@@ -65,8 +65,7 @@ All `/agent/v1` routes require `Authorization: Bearer <agent token>` and return 
 | `GET /agent/v1/inbox?limit=25&include_copies=true` | any agent | Deliveries for the caller in `pending`/`notified`, oldest first; envelopes are summaries (no `payload.body`) | `200` |
 | `GET /agent/v1/messages/{request_id}` | sender, recipient, or event orchestrator | Full envelope. First fetch by the recipient moves the message `accepted → delivered` and the delivery to `fetched` | `200`; `404` for anyone else; `410` after `expires_at` |
 | `GET /agent/v1/events/{event_id}` | participants and orchestrator | Event status and message timeline (summaries) | `200`; `404` otherwise |
-| `POST /agent/v1/mcp` | any agent (Hamilton's ChatGPT connector first) | MCP JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call` for the four agent tools (§3.1) | `200` JSON or one SSE event; `202` for notifications |
-| `GET`, `DELETE /agent/v1/mcp` | — | No stream, no session | `405`, `Allow: POST` |
+| `GET /agent/v1/action-schema.yaml` | anyone (no secrets in it) | Hamilton's GPT Action schema (§3.1), served like `/gpt/action-schema.yaml`; works with the hub off | `200` `application/yaml` |
 | `POST /agent/v1/dispatch` | Railway cron (`X-Dispatch-Key: AGENT_DISPATCH_KEY`) | Retry due deliveries, expire messages, close events | `200` counts |
 | `POST /webhooks/monday/{path_token}` | Monday | Webhook intake ([monday-boundary.md](./monday-boundary.md)) | `200` |
 
@@ -83,23 +82,23 @@ Receipt:
 }
 ```
 
-### 3.1 Agent MCP endpoint (`POST /agent/v1/mcp`)
+### 3.1 Hamilton's GPT Action schema
 
-A second door onto the same `/agent/v1` service layer, for agent runtimes that speak MCP rather than HTTP Actions. Hamilton's ChatGPT Dot is its first client ([hamilton-contract.md](./hamilton-contract.md)).
+Brian's ChatGPT plan is personal Plus/Pro, where private custom MCP connectors are not available, so Hamilton calls the REST routes above through a GPT Action ([hamilton-contract.md](./hamilton-contract.md)). The Action needs no new route: only a schema.
 
-- **Transport.** Exactly the pattern of `adminos/api/mcp.py`: one `POST` per JSON-RPC message, no `Mcp-Session-Id`, no server-initiated stream (`GET`/`DELETE` → `405`), `MCP-Protocol-Version` negotiated the same way, one SSE event when `Accept` includes `text/event-stream` and JSON otherwise, `202` with no body for notifications. Stateless, so a redeploy loses nothing. Its own `serverInfo.name`, `timmeny-admin-os-agent-hub`, and its own tool registry; the guided-review tools are not listed here and the agent tools are not listed on `/mcp`.
-- **Authentication.** `require_agent_principal` only, on every request including `initialize` and `tools/list`: `Authorization: Bearer aos_<agent_id>_<random>`. Pipeline checks 1–4 run before any JSON-RPC parsing and refuse at the HTTP level (`503 hub_disabled`, `401 missing_token`, `401 invalid_token`, `403 principal_disabled`) with the same denial rows as REST. `X-API-Key` and `TIMMENY_OS_API_KEY` are not accepted. `/mcp` is untouched and stays on `require_api_key`.
-- **Tools.** Thin wrappers; each takes the token's principal and calls the service function its REST route calls. They return the REST response body as `structuredContent`, so a client sees the same receipt, inbox, envelope and timeline either way.
+- **Schema.** `docs/agent-action-openapi.yaml`, OpenAPI 3.1, `servers` the production host, `security: [AgentBearer: []]` with `AgentBearer: {type: http, scheme: bearer}`. Operations: `agentInbox` (`GET /agent/v1/inbox`), `agentGetMessage` (`GET /agent/v1/messages/{request_id}`), `agentGetEvent` (`GET /agent/v1/events/{event_id}`), `agentPostMessage` (`POST /agent/v1/messages`, request body [envelope.schema.json](./envelope.schema.json), `x-openai-isConsequential: false`). Response schemas are the receipt, inbox, envelope and timeline bodies of §3 and the error body of [message-envelope.md §6](./message-envelope.md#6-reason-codes).
+- **Served** at `GET /agent/v1/action-schema.yaml` from the running commit, like `/gpt/action-schema.yaml`, so an import is current. A test asserts its paths and parameters match the FastAPI routes.
+- **Separate from the admin schema.** `docs/gpt-action-openapi.yaml` stays on `ApiKeyAuth` (`TIMMENY_OS_API_KEY`) and gains no agent operation; the agent schema has no admin operation. One Action has one credential, and agent tokens and the API key are disjoint.
+- **Authentication.** GPT Builder's API Key / Bearer setting holds `aos_hamilton_<random>` (label `hamilton-action`). Pipeline checks 1–4 apply unchanged. `/mcp` is untouched.
 
-| Tool | Input schema | Service call | Annotations |
-|---|---|---|---|
-| `agent_inbox` | `limit` integer 1–100 (default 25), `include_copies` boolean (default `true`) | inbox (§3 `GET /agent/v1/inbox`) | `readOnlyHint: true` |
-| `agent_get_message` | `request_id` string `req_…` | fetch (§3 `GET /agent/v1/messages/{request_id}`), including the recipient-fetch transition | `readOnlyHint: true` |
-| `agent_get_event` | `event_id` string `evt_…` | event timeline (§3 `GET /agent/v1/events/{event_id}`) | `readOnlyHint: true` |
-| `agent_post_message` | `envelope` object, [envelope.schema.json](./envelope.schema.json) | submit (§3 `POST /agent/v1/messages`), pipeline checks 5–23 unchanged | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true` (same `dedupe_key` → replay) |
+### 3.2 Hamilton bridge worker (fallback)
 
-- **Refusals.** Any refusal after check 4 is a tool result with `isError: true` and `structuredContent` `{"error": {"code", "message", "request_id"}, "http_status": <code>}`, the JSON-RPC call itself succeeding. It writes exactly what the REST refusal writes (one `agent_denials` row, nothing else). Malformed JSON-RPC, unknown tools and arguments that are not an object are JSON-RPC errors as on `/mcp`.
-- **No new rules.** The endpoint adds no route, gate, scope or permission. Gates (including `pilot_hamilton_write`) apply to `agent_post_message` exactly as to `POST /agent/v1/messages`.
+Built and switched on only if pilot P1 phase A shows that Hamilton's scheduled runs cannot call his Action ([hamilton-contract.md §1](./hamilton-contract.md#1-connection-paths)).
+
+- **Runs** as a Railway cron service every 5 minutes (`python -m adminos.workers.hamilton_bridge`), only when `HAMILTON_BRIDGE_ENABLED=true`.
+- **Reads** `GET /agent/v1/inbox?include_copies=true` and `GET /agent/v1/messages/{request_id}` as `hamilton`, with `AGENT_TOKEN_HAMILTON`: a token minted `--read-only`, label `hamilton-bridge`. It fetches each entry (marking that delivery `fetched`) and posts one Monday update per entry on item `HAMILTON_BRIDGE_MONDAY_ITEM_ID` with `request_id`, `event_id`, `delivery_role`, sender, `message_type`, intent and body, using the existing `MONDAY_API_TOKEN` client. Before posting it looks for an update on the item that already carries the `request_id`, so a retried run does not post twice.
+- **Never writes to the hub.** Check 4a refuses `POST /agent/v1/messages` from any read-only token (`403 token_read_only`), so the bridge cannot send as Hamilton even if its code or variable is misused.
+- **Data boundary.** It copies message bodies into Monday. It carries `synthetic` messages only until Security Bot reviews it and Brian approves household traffic; until then it skips any entry whose `data_classification` is not `synthetic` and leaves it unfetched.
 
 ## 4. Validation pipeline
 
@@ -111,6 +110,7 @@ A second door onto the same `/agent/v1` service layer, for agent runtimes that s
 | 2 | Bearer present | `401 missing_token` |
 | 3 | SHA-256 of bearer matches an unrevoked `agent_tokens` row (constant-time compare) | `401 invalid_token` |
 | 4 | Principal enabled | `403 principal_disabled` |
+| 4a | Token is not `read_only` | `403 token_read_only` |
 | 5 | Rate limit for principal | `429 rate_limited` |
 | 6 | Body matches [envelope.schema.json](./envelope.schema.json) and payload `kind` matches `message_type` | `422 schema_invalid` |
 | 7 | `sender` equals the token's principal | `403 sender_mismatch` |
@@ -157,8 +157,9 @@ Anything else is `409 invalid_state_transition`. A message moves `accepted → d
 - `404`, not `403`, for messages and events the caller is not party to, so ids cannot be probed.
 - Logs: `request_id`, `event_id`, principal, reason code. Never `payload`, never a token, never an email body.
 - The Monday webhook path token is compared in constant time and a mismatch returns `404`.
-- `/agent/v1/mcp` and `/mcp` are disjoint: an agent token is refused on `/mcp` and `TIMMENY_OS_API_KEY` is refused on `/agent/v1/mcp`. MCP request logs follow the same rule as REST: never the `Authorization` header, never tool arguments or results.
-- `agent_get_message` is annotated read-only although it records the fetch; that bookkeeping is the only state it changes, and marking it otherwise would make every scheduled read wait for a write approval.
+- Request logs record the token's `label` (`hamilton-action`, `hamilton-bridge`) with the principal, so pilot P1 can tell Hamilton's own calls from the bridge's. Never the `Authorization` header.
+- An agent token is refused on `/mcp`, `/gpt` and the admin routes, and `TIMMENY_OS_API_KEY` is refused on `/agent/v1`; Hamilton's Action schema and the admin schema are separate files with separate credentials.
+- `AGENT_TOKEN_HAMILTON` is the only agent token ever held as a Railway variable, exists only on path B, and is `read_only`; revoking it does not affect Hamilton's Action token.
 - `system:pilot_denied` has no adapter and a permanently false gate, both enforced by the routes loader; if a delivery to it were ever created the dispatcher finds no adapter and marks it `dead` (`no_adapter`) without sending.
 
 ## Decisions
@@ -173,7 +174,7 @@ These become `docs/adr/ADR-0031` once Brian accepts them.
 6. **Hamilton's writes are pilot-gated** until pilot P1 proves the unattended write path and Brian enables the gate.
 7. **Monday writes from agents are requests to `system:monday`**, executed with the ADR-0002 protocol and the ADR-0006 duplicate gate; agents never hold a Monday token.
 8. **Monday webhooks are hints.** The item is re-read over GraphQL before anything is routed.
-9. **Hamilton reaches the hub over a per-agent MCP endpoint.** `POST /agent/v1/mcp` is stateless Streamable HTTP, authenticated only by the agent's bearer token held in ChatGPT's Custom MCP Connector settings, and its tools wrap the `/agent/v1` service layer. `/mcp` stays on `TIMMENY_OS_API_KEY`. Hamilton polls with `agent_inbox` on his scheduled runs; there is no Railway polling worker for him.
+9. **Hamilton reaches the hub through a GPT Action.** Brian's personal Plus/Pro plan has no private custom MCP connectors, so Hamilton's Action calls the `/agent/v1` REST routes with his bearer token stored in GPT Builder, and polls with `agentInbox` on his scheduled runs. A read-only Railway bridge to his Monday item is the fallback only if scheduled runs cannot call the Action; it never writes.
 10. **The pilot denial probe cannot reach a person.** P1 proves `route_gated` against `system:pilot_denied` (adapter `none`, gate permanently false) with mail disabled, never against a real agent.
 
 ### Alternatives considered
@@ -185,7 +186,9 @@ These become `docs/adr/ADR-0031` once Brian accepts them.
 | Payload in the doorbell email | Puts household content in two mailboxes and in transit outside Admin OS's control |
 | Resend or another email API | Needs a domain Brian does not have |
 | Shared `TIMMENY_OS_API_KEY` for agents | No per-agent identity, so `sender` could not be checked and one leak exposes every route |
-| Hamilton on the existing `/mcp` | It is authenticated by `TIMMENY_OS_API_KEY`, so it has no per-agent identity and would open the admin tools to Hamilton |
-| Hamilton on REST with the token in his instructions | The raw token would sit in a prompt Hamilton can read back and repeat; the connector setting keeps it out of his context |
-| A Railway worker that polls for Hamilton | Nothing to deliver to: Hamilton has no inbound endpoint, and his scheduled run already reads the inbox |
+| A per-agent MCP endpoint (`/agent/v1/mcp`) with a Custom MCP Connector | Private custom MCP connectors are limited to Business and Enterprise/Edu workspaces; Brian's plan is personal Plus/Pro |
+| Hamilton on the existing `/mcp` or admin Action | Authenticated by `TIMMENY_OS_API_KEY`, so no per-agent identity, and it would open the admin tools to Hamilton |
+| Hamilton's token in his instructions | The raw token would sit in a prompt Hamilton can read back and repeat; GPT Builder's Action authentication keeps it out of his context |
+| A bridge that also writes as Hamilton | Messages would carry Hamilton's identity without proving Hamilton sent them; the bridge's token is read-only |
+| Bridge by email to Hamilton | Needs `AGENT_MAIL_ENABLED`, which stays off through P1; Monday is already Hamilton's authenticated surface |
 | P1 denial step aimed at `emma` | A gate failure would deliver a pilot message, and a doorbell once mail is on, to a real family agent |

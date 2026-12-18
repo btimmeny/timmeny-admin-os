@@ -33,7 +33,7 @@ flowchart LR
     AM["Admin OS mail account<br/>dedicated Gmail, gmail.send"]
 
     G -- "HTTPS API key / MCP" --> API
-    H -- "MCP /agent/v1/mcp, bearer (agent token)" --> HUB
+    H -- "GPT Action, HTTPS bearer (agent token)" --> HUB
     D -- "HTTPS bearer (agent token)" --> HUB
     B -- "HTTPS bearer: fetch + reply" --> HUB
     E -- "HTTPS bearer: fetch + reply" --> HUB
@@ -76,7 +76,8 @@ flowchart LR
 | Adapters | `adminos/adapters/monday.py`, `adminos/adapters/gmail.py` | Monday GraphQL (`MondayClient`, `MondayWriter`), Gmail API (`GmailClient`) |
 | Persistence | `adminos/db/models.py`, `adminos/db/migrations/` | SQLAlchemy models, Alembic migrations `0001`–`0014` |
 | **Agent hub (new, feature 01)** | `adminos/api/agents.py`, `adminos/domain/agent_*.py`, `adminos/adapters/outbound/` | Envelope validation, route permissions, events, deliveries, outbound adapters, Monday webhook intake |
-| **Agent MCP (new, feature 01)** | `adminos/api/agent_mcp.py`, `adminos/mcp/agent_tools.py` | Stateless Streamable HTTP MCP at `POST /agent/v1/mcp`, agent bearer token only; `agent_inbox`, `agent_get_message`, `agent_get_event`, `agent_post_message` over the hub's service layer |
+| **Hamilton Action schema (new, feature 01)** | `docs/agent-action-openapi.yaml`, served at `/agent/v1/action-schema.yaml` | GPT Action over `/agent/v1` for Hamilton, agent bearer token only; separate from the admin schema |
+| **Hamilton bridge (fallback, feature 01)** | `adminos/workers/hamilton_bridge.py` | Railway cron, read-only token; copies Hamilton's inbox to his Monday item. Built only if pilot P1 needs it |
 
 ### 3.2 PostgreSQL
 
@@ -107,13 +108,13 @@ The accounts never share credentials. Brian has no custom domain, so the doorbel
 | Principal | Runtime | Reaches Admin OS by | Admin OS reaches it by | Role |
 |---|---|---|---|---|
 | Custom GPT / MCP client | ChatGPT | OpenAPI Action or `POST /mcp`, `TIMMENY_OS_API_KEY` | n/a (request/response) | Guided admin review |
-| `hamilton` | ChatGPT Dot, scheduled and event-triggered background runs | Custom MCP Connector to `POST /agent/v1/mcp`; agent bearer token held in the connector settings, never in his prompts | Pull: each scheduled run calls `agent_inbox(include_copies=true)`; no polling worker | **Orchestrator** of family events; engineering requester |
+| `hamilton` | ChatGPT Dot, scheduled and event-triggered background runs | GPT Action on `/agent/v1` (personal Plus/Pro: no private MCP connectors); agent bearer token held in GPT Builder's Action authentication, never in his prompts | Pull: each scheduled run calls `agentInbox(include_copies=true)`; fallback read-only Railway bridge to his Monday item | **Orchestrator** of family events; engineering requester |
 | `becket` | MetaMuse (`becket@muse.ai`) | HTTPS, agent bearer token | Doorbell email carrying `request_id`, then Becket pulls | Family agent |
 | `emma` | MetaMuse | HTTPS, agent bearer token | Doorbell email carrying `request_id`, then Emma pulls | Family agent |
 | `devin` | Devin sessions | HTTPS, agent bearer token | Pull | Engineering only, synthetic data only |
 | `system:monday` | Admin OS itself | Monday webhook intake | GraphQL adapter | System participant for Monday notices and writes |
 
-Agent tokens are per principal and separate from `TIMMENY_OS_API_KEY`. The existing API key keeps protecting the GPT/MCP surface (`/mcp` is unchanged); it is not accepted on `/agent/v1`, including `/agent/v1/mcp`.
+Agent tokens are per principal and separate from `TIMMENY_OS_API_KEY`. The existing API key keeps protecting the GPT/MCP surface (`/mcp` and `/gpt` are unchanged); it is not accepted on `/agent/v1`.
 
 ## 4. Agent communication hub (summary)
 
@@ -177,6 +178,7 @@ Added by feature 01:
 | `EMMA_MAIL_ADDRESS` | Emma's MetaMuse address (Becket's, `becket@muse.ai`, is in the routes file) |
 | `MONDAY_WEBHOOK_PATH_TOKEN` | Unguessable path segment for the Monday webhook URL |
 | `AGENT_DISPATCH_KEY` | Key for the dispatcher sweep endpoint, called by the Railway cron service |
+| `HAMILTON_BRIDGE_ENABLED`, `AGENT_TOKEN_HAMILTON`, `HAMILTON_BRIDGE_MONDAY_ITEM_ID` | Path B only: bridge on/off (default off), its read-only Hamilton token, and Hamilton's Monday item |
 
 Agent bearer tokens are not environment variables. They are minted by an admin script, shown once, stored hashed in `agent_tokens`, and revocable.
 
@@ -200,7 +202,7 @@ flowchart TD
 ## 8. Security posture
 
 - Per-principal agent tokens, hashed at rest (SHA-256), constant-time comparison, revocable, last-used recorded.
-- `TIMMENY_OS_API_KEY` and agent tokens are disjoint; neither works on the other's surface, and the two MCP endpoints (`/mcp`, `/agent/v1/mcp`) follow the same split.
+- `TIMMENY_OS_API_KEY` and agent tokens are disjoint; neither works on the other's surface, and Hamilton's Action schema is separate from the admin Action schema. The bridge's token is read-only and refused on every write (`token_read_only`).
 - Least-privilege Google scopes: `gmail.modify` for Brian's mailbox, `gmail.send` for the doorbell account.
 - No secrets, payloads or household details in email, logs or Monday webhook responses. Logs carry `request_id`, `event_id`, principal and reason codes only.
 - Every denial is recorded in `agent_denials` with a reason code and no payload.
@@ -208,8 +210,8 @@ flowchart TD
 
 ## 9. Known constraints
 
-- Hamilton's unattended write path to Railway is **not verified**. Every route on which Hamilton sends to another principal (R01, R03, R07, R09) ships behind gate `pilot_hamilton_write` and stays off until pilot P1 in feature 01 passes and Brian enables it. P1 is read-first: it proves one unattended `agent_inbox`/`agent_get_message` of a synthetic orchestrator copy before testing unattended `agent_post_message` calls over `/agent/v1/mcp`; its denial step targets the synthetic `system:pilot_denied` (no adapter, gate permanently off) with mail disabled, never a real agent. Hamilton's reads (inbox, fetch, event timeline) are not gated, so he sees every family message from day one.
-- If ChatGPT requires a click approval for MCP writes in scheduled runs, Hamilton is read-only on scheduled runs (still receiving every orchestrator copy) and writes only in attended turns.
+- Hamilton's unattended write path to Railway is **not verified**. Every route on which Hamilton sends to another principal (R01, R03, R07, R09) ships behind gate `pilot_hamilton_write` and stays off until pilot P1 in feature 01 passes and Brian enables it. P1 is read-first: it proves one unattended `agentInbox`/`agentGetMessage` of a synthetic orchestrator copy before testing unattended `agentPostMessage` calls through his GPT Action; its denial step targets the synthetic `system:pilot_denied` (no adapter, gate permanently off) with mail disabled, never a real agent. Hamilton's reads (inbox, fetch, event timeline) are not gated, so he sees every family message from day one.
+- If ChatGPT requires a click approval for Action writes in scheduled runs, or scheduled runs cannot call Actions (then a read-only Railway bridge carries his inbox to Monday), Hamilton is read-only on scheduled runs (still receiving every orchestrator copy) and writes only in attended turns.
 - MetaMuse has no inbound HTTP endpoint; email is its only push trigger. Delivery latency to Becket and Emma is bounded by email delivery plus MetaMuse's reaction to it.
 - Consumer Gmail sending limits apply to the doorbell account (roughly 500 messages a day); the hub rate limits keep traffic far below that.
 - `.aisldc/architecture.md` describes the earlier stateless `0.4.1` service. This document supersedes it for system architecture; `docs/` remains the home of product, domain and ADR material.
@@ -229,4 +231,4 @@ flowchart TD
 | Date | Change |
 |---|---|
 | 2026-12-18 | Created for Admin OS v1.0: existing Railway/PostgreSQL/Monday/Gmail architecture plus the agent communication hub (feature 01). |
-| 2026-12-18 | Hamilton reaches the hub through the per-agent MCP endpoint `POST /agent/v1/mcp` with a connector-held token and polls on scheduled runs; pilot P1 denial probe moved to `system:pilot_denied` with mail off. |
+| 2026-12-18 | Hamilton reaches the hub through a GPT Action on `/agent/v1` (token in GPT Builder; private MCP connectors are not on Brian's personal plan) and polls on scheduled runs; read-only Railway bridge as fallback; pilot P1 is read-first and its denial probe targets `system:pilot_denied` with mail off. |

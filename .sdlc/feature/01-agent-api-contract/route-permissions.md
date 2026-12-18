@@ -5,7 +5,7 @@
 ## 1. Rules
 
 1. **Deny by default.** A message is allowed only when one route row matches its sender, recipient and `message_type`, the row lists its `scope`, the scope lists its `data_classification`, and the row's gate (if any) is on. Everything else is refused and recorded in `agent_denials`.
-2. **Identity comes from the token.** The route is checked against the token's principal; a `sender` field that differs is refused before routing (`sender_mismatch`). This holds whichever door the message uses: `POST /agent/v1/messages` or the `agent_post_message` tool on `POST /agent/v1/mcp` run the same pipeline.
+2. **Identity comes from the token.** The route is checked against the token's principal; a `sender` field that differs is refused before routing (`sender_mismatch`). This holds for every caller of `POST /agent/v1/messages`, including Hamilton's GPT Action (`agentPostMessage`). A read-only token (Hamilton's bridge) is refused before routing (`token_read_only`).
 3. **Scope is a boundary, not a label.** Household data never leaves `family.*` and `monday.todo`. `engineering.request` does not accept `household`, so household content can never route to Devin.
 4. **Replies follow the parent.** A `reply`, `ack` or `cancel` keeps its parent's scope and event, and its recipient is fixed by the parent (check 18). A route row is still required in the reply's direction.
 5. **Hamilton orchestrates every `family.*` event.** Set by the hub from the scope; not a field any sender can set or omit.
@@ -67,6 +67,7 @@ These have no route row. They are listed so tests pin them down and so a future 
 | any → system:pilot_denied | R12 exists only so P1 can observe `route_gated`; its gate is permanently off, so every message to this principal is refused |
 | any agent → itself | No self-messages |
 | any message from a principal that is disabled | `principal_disabled` |
+| any message submitted with a read-only token | `token_read_only` |
 
 ## 6. How the "tell Emma this" cases route
 

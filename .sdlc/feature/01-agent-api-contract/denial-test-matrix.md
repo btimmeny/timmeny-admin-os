@@ -1,6 +1,6 @@
 # Feature 01 — Denial Test Matrix
 
-**Parent:** [agent-api-contract.md](./agent-api-contract.md) · **Test file:** `tests/test_agent_hub.py` (plus `tests/test_agent_routes.py`, `tests/test_agent_mcp.py`, `tests/test_doorbell_email.py`, `tests/test_monday_webhook.py`)
+**Parent:** [agent-api-contract.md](./agent-api-contract.md) · **Test file:** `tests/test_agent_hub.py` (plus `tests/test_agent_routes.py`, `tests/test_agent_action_schema.py`, `tests/test_hamilton_bridge.py`, `tests/test_doorbell_email.py`, `tests/test_monday_webhook.py`)
 
 Every row is an automated pytest case. All records are synthetic. No test reaches Gmail, Monday, MetaMuse or ChatGPT: adapters are replaced with recording fakes and HTTP is mocked the way the existing suite mocks Monday and Gmail.
 
@@ -9,13 +9,12 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | Fixture | Value |
 |---|---|
 | Clock | Frozen at `2026-12-18T20:00:00Z` |
-| Tokens | `TOK_HAMILTON = "aos_hamilton_SYNTHETIC0000000000000000000000000000000000"`, likewise `TOK_BECKET`, `TOK_EMMA`, `TOK_DEVIN`; `TOK_REVOKED` for becket with `revoked_at` set |
+| Tokens | `TOK_HAMILTON = "aos_hamilton_SYNTHETIC0000000000000000000000000000000000"`, likewise `TOK_BECKET`, `TOK_EMMA`, `TOK_DEVIN`; `TOK_REVOKED` for becket with `revoked_at` set; `TOK_HAMILTON_RO` for hamilton, label `hamilton-bridge`, `read_only = true` |
 | Routes | The shipped `agent-routes.yaml`; gate `pilot_hamilton_write` **on** unless the row says off; gate `pilot_denied_probe` always off (the loader refuses anything else) |
 | Base envelope `H1` | becket → emma `handoff`, `family.handoff`, `synthetic`, intent `"SYNTHETIC-0001 form due Friday"`, `expires_at` `+2 days`, `deadline` `+1 day`, `dedupe_key` `"becket:handoff:synthetic-0001"` |
 | `H1_accepted` | `H1` submitted; `request_id` `R1`; state `accepted` |
 | `H1_delivered` | `H1_accepted` fetched by emma; state `delivered` |
 | Fakes | `FakeDoorbell` records `(to, subject, body)`; `FakeMonday` records GraphQL calls |
-| MCP client | `mcp_call(token, method, params, accept="application/json")` posts one JSON-RPC message to `/agent/v1/mcp` with `Authorization: Bearer <token>` |
 
 "Nothing written" in the tables below means: no new `agent_messages`, `agent_deliveries`, `agent_events` row, no transition, and `FakeDoorbell` unchanged.
 
@@ -31,6 +30,9 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | AU-06 | Agent token on the API-key surface | `TOK_HAMILTON` as `X-API-Key` on `POST /mcp` | `401` (existing behaviour unchanged) |
 | AU-07 | Disabled principal | `TOK_EMMA`, emma `enabled = false` | `403 principal_disabled` |
 | AU-08 | Hub off | `AGENT_HUB_ENABLED` unset | `503 hub_disabled`; no denial row |
+| AU-09 | Read-only token cannot send | `TOK_HAMILTON_RO`, hamilton → system:pilot `notice`, synthetic | `403 token_read_only`; one denial; nothing written |
+| AU-10 | Read-only token can read | `H1_accepted`; `TOK_HAMILTON_RO` on `GET /agent/v1/inbox?include_copies=true`, then `GET /agent/v1/messages/R1` | `200` each; copy `fetched`; request log shows label `hamilton-bridge` |
+| AU-11 | Token label logged, token not | caplog during AU-C1 and AU-09 | label and principal present; no token, no `Authorization` value |
 | AU-C1 | Control | `H1` with `TOK_BECKET` | `202`, state `accepted` |
 
 ## 3. Unauthorized sender and disallowed route — `RO`
@@ -182,30 +184,19 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | RT-07 | Probe principal reachable | a second route to `system:pilot_denied`, R12 without `gate: pilot_denied_probe`, or `system:pilot_denied` given any adapter but `none` | loader raises in each case |
 | RT-08 | No adapter, no send | a delivery to `system:pilot_denied` inserted directly by fixture, then `POST /agent/v1/dispatch` | delivery `dead`, `error_code: no_adapter`; `FakeDoorbell` and `FakeMonday` unchanged |
 
-## 13. Agent MCP endpoint — `MC`
-
-Requests go to `POST /agent/v1/mcp`. "Tool error `x`" means a JSON-RPC success whose result has `isError: true` and `structuredContent.error.code = x`. Each refusal writes what the REST refusal writes.
+## 13. Hamilton's Action schema and bridge — `AS`, `HB`
 
 | Id | Case | Request | Expected |
 |---|---|---|---|
-| MC-01 | Missing token | `initialize` with no `Authorization` | HTTP `401 missing_token`; one denial; no JSON-RPC body |
-| MC-02 | API key header | `X-API-Key: <TIMMENY_OS_API_KEY>`, no bearer | HTTP `401 missing_token` |
-| MC-03 | API key as bearer | `Bearer <TIMMENY_OS_API_KEY>` | HTTP `401 invalid_token` |
-| MC-04 | Revoked or tampered token | `TOK_REVOKED`; `TOK_HAMILTON` with its last character changed | HTTP `401 invalid_token` each |
-| MC-05 | Hub off | `AGENT_HUB_ENABLED` unset; `tools/list` with `TOK_HAMILTON` | HTTP `503 hub_disabled`; no denial row |
-| MC-06 | No stream, no session | `GET` and `DELETE /agent/v1/mcp` | `405`, `Allow: POST`; no `Mcp-Session-Id` header on any response |
-| MC-07 | Tool list | `tools/list` with `TOK_HAMILTON` | exactly `agent_inbox`, `agent_get_message`, `agent_get_event`, `agent_post_message`; `readOnlyHint` true on the first three, false on `agent_post_message`; `/mcp` `tools/list` (API key) contains no `agent_*` tool |
-| MC-08 | Spoofed sender | `agent_post_message` with `H1` (`sender: becket`) and `TOK_HAMILTON` | tool error `sender_mismatch`, `http_status: 403`; nothing written |
-| MC-09 | Gate off | gate off; `agent_post_message` hamilton → emma `handoff` | tool error `route_gated`; no email |
-| MC-10 | Denial probe over MCP | gate off; `agent_post_message` as RO-14 | tool error `route_gated`; one denial; nothing written; `FakeDoorbell` unchanged |
-| MC-11 | REST parity | AU-C1, RO-01, RO-12, DU-01, DU-02, ST-10 each sent once over REST and once over MCP (fresh database) | same code and `http_status`; same rows written |
-| MC-12 | Inbox and copies | `H1_accepted`; `agent_inbox(include_copies=true)` with `TOK_HAMILTON`, then `agent_get_message(R1)` | entry with `delivery_role: orchestrator_copy`; copy `fetched`; `R1` still `accepted` |
-| MC-13 | Copies excluded | `agent_inbox(include_copies=false)` | no `orchestrator_copy` entries |
-| MC-14 | Stranger read | `agent_get_message(R1)` and `agent_get_event` with `TOK_DEVIN` | tool error `not_found`, `http_status: 404` |
-| MC-15 | Stateless and framing | `tools/call` with no prior `initialize`; once with `Accept: text/event-stream`, once JSON only | both answered; one SSE `message` event vs a JSON body; notification → `202`, no body |
-| MC-16 | Logs carry nothing secret | caplog during MC-08 and MC-C1 | no token, no `Authorization` value, no envelope body or intent |
-| MC-17 | Agent token off `/mcp` | `TOK_HAMILTON` as bearer on `POST /mcp` | `401` (existing behaviour unchanged; complements AU-06) |
-| MC-C1 | Control | gate off; `agent_post_message` hamilton → system:pilot `notice`, synthetic | `isError: false`; receipt `state: accepted`; repeated → `duplicate: true`, same `request_id` |
+| AS-01 | Schema served | `GET /agent/v1/action-schema.yaml`, hub off, no auth | `200` `application/yaml`; parses as OpenAPI 3.1 |
+| AS-02 | Exactly Hamilton's operations | parse AS-01 | operationIds exactly `agentInbox`, `agentGetMessage`, `agentGetEvent`, `agentPostMessage`; `security` is `AgentBearer` (`http`, `bearer`) only; `agentPostMessage` has `x-openai-isConsequential: false` |
+| AS-03 | Matches the routes | compare AS-01 paths, methods and parameters with the FastAPI app | every operation exists with the same parameters; request body of `agentPostMessage` validates the examples in message-envelope.md §5 |
+| AS-04 | Schemas stay apart | parse `docs/gpt-action-openapi.yaml` | no `/agent/v1` path; security still `ApiKeyAuth` |
+| AS-05 | Agent token off admin surfaces | `TOK_HAMILTON` as bearer on `POST /mcp` and on a `/gpt` operation | `401` (existing behaviour unchanged; complements AU-06) |
+| HB-01 | Bridge posts each entry once | `H1_accepted`; run bridge twice with `TOK_HAMILTON_RO` | `FakeMonday` records one update carrying `R1`, `orchestrator_copy`, sender and body |
+| HB-02 | Bridge skips non-synthetic | an accepted `household` message in a family event | no Monday update; Hamilton's copy stays unfetched |
+| HB-03 | Bridge off | `HAMILTON_BRIDGE_ENABLED` unset | no `/agent/v1` request, no Monday call |
+| HB-04 | Bridge cannot write | bridge code path given a write | `403 token_read_only` (AU-09); bridge makes no `POST` in HB-01 |
 
 ## 14. Schema — `SC`
 

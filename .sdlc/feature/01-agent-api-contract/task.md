@@ -14,8 +14,9 @@ Builder Bot works these in order, one PR each, and checks each box when its PR m
 - [ ] **T6 — Adapters and dispatcher.** `OutboundAdapter` protocol and registry in `adminos/adapters/outbound/`; `pull` and `sink`; inline dispatch after commit; `POST /agent/v1/dispatch` with `X-Dispatch-Key`; expiry and event closing; a delivery whose principal has no registered adapter goes `dead` (`no_adapter`); document the Railway cron command in the PR. *Tests:* `DS-*`, `DL-06`, `RT-08`.
 - [ ] **T7 — Doorbell email.** `DoorbellMailer` in `adminos/adapters/outbound/doorbell_email.py` using `AGENT_MAIL_*`, `gmail.send`, the fixed template in [outbound-adapters.md §4](./outbound-adapters.md#4-doorbell_email--becket-and-emma-metamuse-doorbell--pull); retry schedule; `AGENT_MAIL_ENABLED` switch. *Tests:* `DB-*`.
 - [ ] **T8 — Monday boundary.** `POST /webhooks/monday/{path_token}` and the `monday_graphql` adapter per [monday-boundary.md](./monday-boundary.md). *Tests:* `MW-*`, `MO-*`.
-- [ ] **T10 — Agent MCP endpoint.** `POST /agent/v1/mcp` in `adminos/api/agent_mcp.py` following the transport pattern of `adminos/api/mcp.py` (stateless, POST only, SSE or JSON, `405` on `GET`/`DELETE`) behind `require_agent_principal` only; tools `agent_inbox`, `agent_get_message`, `agent_get_event`, `agent_post_message` in `adminos/mcp/agent_tools.py`, each calling the T4/T5 service function with the token's principal; refusals as tool errors per [architecture.md §3.1](./architecture.md#31-agent-mcp-endpoint-post-agentv1mcp). `/mcp` and its tools unchanged. Can be built any time after T5. *Tests:* `MC-*`. *Done when:* `MC-11` shows every REST code reproduced over MCP and `/mcp`'s existing tests pass unchanged.
-- [ ] **T9 — Documentation.** `.env.example` entries; README API section for `/agent/v1` and `/agent/v1/mcp` (connector URL, bearer in connector settings); `docs/adr/ADR-0031` from the [decisions](./architecture.md#decisions) Brian accepted; update `.sdlc/architecture/architecture.md` if anything changed during the build.
+- [ ] **T10 — Hamilton's Action schema and read-only tokens.** `docs/agent-action-openapi.yaml` and `GET /agent/v1/action-schema.yaml` per [architecture.md §3.1](./architecture.md#31-hamiltons-gpt-action-schema); `agent_tokens.read_only`, `mint_agent_token.py --label --read-only`, pipeline check 4a; token label in request logs. `docs/gpt-action-openapi.yaml` and `/mcp` unchanged. Can be built any time after T5. *Tests:* `AS-*`, `AU-09`–`AU-11`.
+- [ ] **T11 — Hamilton bridge (only if P1 phase A needs it).** `adminos/workers/hamilton_bridge.py` per [architecture.md §3.2](./architecture.md#32-hamilton-bridge-worker-fallback), Railway cron service, `HAMILTON_BRIDGE_ENABLED`, `AGENT_TOKEN_HAMILTON`, `HAMILTON_BRIDGE_MONDAY_ITEM_ID`. Not built unless Brian asks for it after phase A. *Tests:* `HB-*`.
+- [ ] **T9 — Documentation.** `.env.example` entries; README API section for `/agent/v1` and Hamilton's Action (schema URL, Bearer API key in GPT Builder); `docs/adr/ADR-0031` from the [decisions](./architecture.md#decisions) Brian accepted; update `.sdlc/architecture/architecture.md` if anything changed during the build.
 
 ## Rollout
 
@@ -23,7 +24,7 @@ These are run by Verifier Bot and approved by Brian; Builder Bot does not perfor
 
 - [ ] **R0** — Security Bot review of T1–T9 complete.
 - [ ] **R1** — Hub on in Railway; denial smoke set passes; test tokens revoked.
-- [ ] **R2** — Pilot P1 over `/agent/v1/mcp` with `AGENT_MAIL_ENABLED=false`, read-first: phase A (one unattended inbox/fetch of a synthetic orchestrator copy) passes before phase B; then **Pass** on three scheduled write runs, or **Attended-only** recorded and Brian decides on the gate PR. Denial step targets `system:pilot_denied` only.
+- [ ] **R2** — Pilot P1 through Hamilton's GPT Action with `AGENT_MAIL_ENABLED=false`, read-first: phase A (one unattended inbox/fetch of a synthetic orchestrator copy) passes before phase B; then **Pass** on three scheduled write runs, or **Attended-only** / **Bridge read-only** recorded and Brian decides on the gate PR. Denial step targets `system:pilot_denied` only.
 - [ ] **R3** — Doorbell on; synthetic Becket → Emma handoff completes with Hamilton's copy.
 - [ ] **R4** — Brian merges the gate PR; synthetic "tell Emma this" from Hamilton and from Becket verified; Monday webhook registered.
 
@@ -32,7 +33,7 @@ These are run by Verifier Bot and approved by Brian; Builder Bot does not perfor
 - [ ] Q1 — Emma's MetaMuse address.
 - [ ] Q2 — Payload retention (default 90 days after event close).
 - [ ] Q3 — Becket and Emma also poll every 15 minutes (recommended).
-- [ ] Q4 — Whether a ChatGPT Dot event trigger exists for Hamilton (default: scheduled runs poll `agent_inbox`; no polling worker).
-- [ ] Hamilton's Custom MCP Connector added in ChatGPT with his token in its authentication setting (before R2).
+- [ ] Q4 — Whether a ChatGPT Dot event trigger exists for Hamilton (default: scheduled runs poll `agentInbox`; no polling worker).
+- [ ] Hamilton's Action imported from `/agent/v1/action-schema.yaml` with his `hamilton-action` token as a Bearer API key in GPT Builder, and "Always allow" set for `agentPostMessage` (before R2).
 - [ ] Q5 — Hamilton's Monday creates skip the classification-confidence gate (recommended).
 - [ ] Dedicated Gmail account and OAuth client for the doorbell.

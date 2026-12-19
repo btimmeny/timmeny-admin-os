@@ -5,9 +5,14 @@
 # what each route allows, and a caller-supplied scope must equal the derived one.
 version: 2
 
+# v1 pickup: the Monday pickup board (pickup-v1-monday.md). v2 (parked): Postgres + /agent/v1.
+# monday_user_env names the Railway variable holding each principal's Monday user id (v1 identity).
+# The loader refuses to start if two principals resolve to the same Monday user.
+pickup: monday_board
+
 gates:
-  # Off until a Hamilton write transport exists, pilot P1 (hamilton-contract.md section 8)
-  # passes on it, and Brian approves enabling it.
+  # Off until pilot P1 (hamilton-contract.md section 8) passes on the pickup board
+  # and Brian approves enabling it.
   pilot_hamilton_write: false
   # Permanently false: the loader refuses to start if this is anything else.
   # It gates R12 only, the pilot P1 denial probe.
@@ -15,16 +20,16 @@ gates:
 
 principals:
   # Woken by an authenticated Gmail signal; acknowledges on his Admin OS status item.
-  hamilton: {kind: agent, adapter: gmail_signal, address_env: HAMILTON_SIGNAL_ADDRESS, escalates_to: brian}
-  becket: {kind: agent, adapter: doorbell_email, address: becket@muse.ai, escalates_to: brian}
-  emma: {kind: agent, adapter: doorbell_email, address_env: EMMA_MAIL_ADDRESS, escalates_to: sherry}
-  devin: {kind: agent, adapter: pull, escalates_to: brian}
+  hamilton: {kind: agent, adapter: gmail_signal, address_env: HAMILTON_SIGNAL_ADDRESS, monday_user_env: AGENT_MONDAY_USER_HAMILTON, escalates_to: brian}
+  becket: {kind: agent, adapter: doorbell_email, address: becket@muse.ai, monday_user_env: AGENT_MONDAY_USER_BECKET, escalates_to: brian}
+  emma: {kind: agent, adapter: doorbell_email, address_env: EMMA_MAIL_ADDRESS, monday_user_env: AGENT_MONDAY_USER_EMMA, escalates_to: sherry}
+  devin: {kind: agent, adapter: pull, monday_user_env: AGENT_MONDAY_USER_DEVIN, escalates_to: brian}
   # Independent synthetic recipient for the pilots. Token held by Verifier Bot only.
-  pilot_witness: {kind: agent, adapter: pull, escalates_to: brian}
+  pilot_witness: {kind: agent, adapter: pull, monday_user_env: AGENT_MONDAY_USER_PILOT_WITNESS, escalates_to: brian}
   "system:monday": {kind: system, adapter: monday_graphql}
   # Callable worker for time-critical orchestration when Hamilton misses his ACK deadline.
   "system:orchestrator_worker": {kind: system, adapter: none}
-  # Monday status-line bridge for Hamilton. Ids and status only. No routes, no token.
+  # v2 only: Monday status-line bridge for Hamilton. Ids and status only. No routes, no token.
   "system:hamilton_status": {kind: system, adapter: none}
   # Synthetic denial target for pilot P1. No outbound adapter; reachable only by R12.
   "system:pilot_denied": {kind: system, adapter: none}

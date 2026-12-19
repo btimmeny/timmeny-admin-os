@@ -1,6 +1,6 @@
 # Agent Communication Hub
 
-**Status:** Designed for Admin OS v1.0, built by [feature 01](../feature/01-agent-api-contract/agent-api-contract.md)
+**Status:** Designed for Admin OS v1.0, built by [feature 01](../feature/01-agent-api-contract/agent-api-contract.md). **v1** (build now) carries messages on a private Monday pickup board with a Gmail door-knock ([pickup-v1-monday.md](../feature/01-agent-api-contract/pickup-v1-monday.md)); **v2** (parked) moves the pickup to PostgreSQL and `/agent/v1`. Sections below describe the hub's rules, which are the same in both; where a mechanism differs, both are named.
 **Parent:** [architecture.md](./architecture.md)
 
 ## 1. The goal in Brian's words
@@ -15,8 +15,8 @@ The hub exists to make that sentence true for four agents on three different run
 |---|---|
 | MetaMuse (Becket, Emma) has no inbound HTTP endpoint; email is its only push trigger | Something must hold the message and ring a doorbell |
 | MetaMuse can make authenticated HTTPS POSTs to authorized endpoints | Becket and Emma can fetch and reply to one authorized endpoint |
-| Hamilton is a ChatGPT Dot with scheduled and event-triggered runs; a GPT Builder Action does not connect to a Dot (and Custom GPTs are being retired), and private MCP connectors are not on Brian's plan | Hamilton has no HTTPS path to the hub. The hub wakes him with an authenticated Gmail signal and he answers with a timestamped `ACK` on his Admin OS status item; a callable worker covers time-critical misses |
-| Hamilton has no write transport to Railway | Hamilton's writes stay gated until one exists and pilot P1 proves it |
+| Hamilton is a ChatGPT Dot with scheduled and event-triggered runs; a GPT Builder Action does not connect to a Dot (and Custom GPTs are being retired), and private MCP connectors are not on Brian's plan | Hamilton has no HTTPS path to the hub. In v1 he reads and writes the Monday pickup board, which he already reaches; the hub wakes him with an authenticated Gmail signal and he answers with a timestamped `Hamilton ack`; a callable worker covers time-critical misses |
+| Every agent can already use Monday | v1's pickup is a private Monday board, so every agent has a read and write path on day one; Hamilton's writes stay gated until pilot P1 proves them |
 | Hamilton must never be left out | One place must see every message, so one place can copy Hamilton |
 | Admin OS already owns Monday writes and audit | The hub is a new surface on the same service, not a new service |
 
@@ -26,14 +26,14 @@ A hub on Admin OS satisfies every row. Point-to-point links would need each pair
 
 | `agent_id` | Kind | Adapter (how the hub reaches it) | Escalates to | Notes |
 |---|---|---|---|---|
-| `hamilton` | agent | `gmail_signal` → `HAMILTON_SIGNAL_ADDRESS` | Brian | Orchestrator of every family event; woken by signal, answers with a timestamped `ACK`; no HTTPS transport in v1 |
+| `hamilton` | agent | `gmail_signal` → `HAMILTON_SIGNAL_ADDRESS` | Brian | Orchestrator of every family event; woken by signal, answers with a timestamped `Hamilton ack`; reads and writes the pickup board (v1) |
 | `becket` | agent | `doorbell_email` → `becket@muse.ai` | Brian | Fetches and replies over HTTPS |
 | `emma` | agent | `doorbell_email` → `EMMA_MAIL_ADDRESS` | **Sherry** | Fetches and replies over HTTPS |
 | `devin` | agent | `pull` | Brian | Engineering scope, synthetic data only |
 | `pilot_witness` | agent (synthetic) | `pull` | Brian | Independent pilot recipient; token held by Verifier Bot |
 | `system:monday` | system | `monday_graphql` | — | Recipient for Monday write requests; sender of Monday notices |
 | `system:orchestrator_worker` | system | none | — | Callable worker: when Hamilton misses a time-critical `ACK`, alerts Brian and tells the waiting sender |
-| `system:hamilton_status` | system | none | — | Bridge that writes ids-and-status lines on Hamilton's Monday status item; never acts or reads as `hamilton` |
+| `system:hamilton_status` | system | none | — | v2 only: bridge that writes ids-and-status lines on Hamilton's Monday status item; never acts or reads as `hamilton` |
 | `system:pilot_denied` | system | none | — | Pilot P1 denial target; its only route has a permanently false gate, so nothing is ever delivered |
 
 ## 4. Events and the orchestrator rule
@@ -44,14 +44,16 @@ An **event** is one piece of coordination Brian started, such as "tell Emma the 
 - **The orchestrator of every event whose scope begins with `family.` is `hamilton`.** It is set by the hub, not chosen by the sender.
 - **Orchestrator copy.** When the hub accepts a message in a family event and Hamilton is neither the sender nor the recipient, it creates a second delivery of that message to Hamilton with role `orchestrator_copy`, in the same database transaction. The sender cannot opt out, and a message that cannot be copied is not accepted.
 - An orchestrator copy is read-only: it does not count as a hop, cannot be replied to with a message, and does not change the message's state. Hamilton receives it as a signal and confirms it with an `ACK`, which completes only his copy delivery. Once he has a write transport he can act on it by sending his own message into the event (for example a `notice` to Emma, or a `cancel`).
-- The orchestrator may read any family event's full timeline with `GET /agent/v1/events/{event_id}` (usable by Hamilton once he has a transport).
+- The orchestrator may read any family event's full timeline: in v1 on the pickup board (items share the `Event` column), in v2 with `GET /agent/v1/events/{event_id}`.
 - If Hamilton does not `ACK` a time-critical copy by its `ack_by`, `system:orchestrator_worker` alerts Brian and tells the waiting sender, so the family agents can escalate to their humans. It never acts as Hamilton.
 
 ### The two scenarios
 
-**Brian to Hamilton: "tell Emma this."** Once Hamilton has a write transport that has passed pilot P1, he sends a `handoff` to `emma` with `on_behalf_of: brian`; he is the sender, so no copy is needed, and replies come back to him as signals. Until then this path does not exist in the hub, and Hamilton tells Brian to ask Becket.
+**Brian to Hamilton: "tell Emma this."** Once pilot P1 has passed and Brian has opened the gate, Hamilton creates a `handoff` item to `emma` with `On behalf of = brian`; he is the sender, so no copy is needed, and replies come back to him as signals. Until then Hamilton tells Brian to ask Becket.
 
 **Brian to Becket: "tell Emma this."** Becket sends a `handoff` to `emma` (no `on_behalf_of`: only Hamilton may assert it). The hub opens a family event with Hamilton as orchestrator, delivers to Emma by doorbell, and signals Hamilton's orchestrator copy. Emma's reply to Becket is copied and signalled to Hamilton too.
+
+The sequence below shows the v2 (parked) API mechanics; the same steps on the v1 pickup board are in [pickup-v1-monday.md §2](../feature/01-agent-api-contract/pickup-v1-monday.md#2-lifecycle-on-the-board).
 
 ```mermaid
 sequenceDiagram
@@ -110,6 +112,19 @@ stateDiagram-v2
 - **Cancel and expiry races.** A recipient re-checks state right before any downstream action. Cancelled after its ack: it stops if it has not acted, or reports what it did, in one `after_terminal` reply. Expired after a fetch but before an ack: it must not act. Expired after its ack: it may report once within 24 hours ([feature architecture §5.2](../feature/01-agent-api-contract/architecture.md#52-cancel-and-expiry-races)).
 
 ## 6. Transports
+
+**v1 (build now)**
+
+| Direction | Transport | Authentication | Carries |
+|---|---|---|---|
+| Any agent → hub | Item on the private Monday pickup board, read by webhook and re-read over GraphQL | The agent's own Monday user (Q9) | Full envelope |
+| Hub → any agent | Hub columns on the item (`Request ID`, `Hub status`, derived fields) | Admin OS's own Monday user | Ids, status, derived fields |
+| Hub → Becket, Emma | Door-knock email from the dedicated Gmail account | None (untrusted) | `request_id` and pickup item id only |
+| Hub → Hamilton | Signal email to `HAMILTON_SIGNAL_ADDRESS` | DKIM-signed `gmail.com` sender `AGENT_MAIL_FROM` | Ids, status and routing metadata; no payload field |
+| Hamilton → hub | `Hamilton ack` timestamp on the item | Hamilton's own Monday user | A timestamp |
+| Hub → Monday To Do board | GraphQL | `MONDAY_API_TOKEN` | Verified create/update per ADR-0002 |
+
+**v2 (parked)**
 
 | Direction | Transport | Authentication | Carries |
 |---|---|---|---|

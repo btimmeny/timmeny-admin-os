@@ -12,6 +12,8 @@ Admin OS is a FastAPI service on Railway, backed by PostgreSQL, that sits betwee
 
 v1.0 adds one responsibility to the service that already exists: **Admin OS becomes the communication hub between Brian's agents.** Hamilton, Becket, Emma and Devin never talk to each other directly. Every message is a record in Admin OS that is authenticated, routed against a permission table, delivered through an adapter, and audited, and every family handoff keeps Hamilton in the loop as the orchestrator.
 
+The hub ships in two versions (Brian's decision, 19 December). **v1, built now:** a Gmail door-knock wakes each agent and a private **Monday pickup board** carries the message envelope; every agent, Hamilton included, reads and writes items as its own Monday user, and Admin OS validates each item, writes the server-derived fields back, sends the door-knocks and keeps an id-and-hash ledger in PostgreSQL ([pickup-v1-monday.md](../feature/01-agent-api-contract/pickup-v1-monday.md)). **v2, parked:** the pickup moves to PostgreSQL and the `/agent/v1` REST API with per-agent tokens. The envelope, routes, checks and safety rules are the same in both.
+
 ```mermaid
 flowchart LR
     subgraph Agents
@@ -29,20 +31,22 @@ flowchart LR
     end
 
     MON["Monday.com<br/>GraphQL + webhooks"]
+    PB["Monday pickup board (v1)<br/>private, one item per message"]
     GM["Brian's Gmail<br/>gmail.modify (Admin OS)<br/>HAMILTON_SIGNAL_ADDRESS"]
     AM["Admin OS mail account<br/>dedicated Gmail, gmail.send"]
 
     G -- "HTTPS API key / MCP" --> API
-    D -- "HTTPS bearer (agent token)" --> HUB
-    B -- "HTTPS bearer: fetch + reply" --> HUB
-    E -- "HTTPS bearer: fetch + reply" --> HUB
+    B -- "v1: items as own Monday user" --> PB
+    E -- "v1: items as own Monday user" --> PB
+    H -- "v1: items + Hamilton ack" --> PB
+    D -. "v2 (parked): HTTPS bearer" .-> HUB
+    PB -- "webhook + GraphQL re-read" --> HUB
+    HUB -- "hub columns only" --> PB
     HUB -- "doorbell: request_id only; Hamilton signal: ids + status; alerts" --> AM
     AM -. "email" .-> B
     AM -. "email" .-> E
     AM -. "signal email (DKIM gmail.com)" .-> GM
     GM -. "wakes Dot (Gmail trigger)" .-> H
-    H -- "ACK sig_… nonce timestamp on status item" --> MON
-    MON -- "ACK update (webhook or sweep)" --> HUB
     API --- PG
     HUB --- PG
     API -- "GraphQL" --> MON
@@ -56,7 +60,7 @@ flowchart LR
 1. **The agents are stateless; Admin OS is stateful.** Nothing an agent says survives unless Admin OS records it.
 2. **Admin OS owns every write to a system of record.** Monday and Brian's Gmail are written only through Admin OS adapters with idempotency and verification ([ADR-0002](../../docs/adr/ADR-0002-monday-identity-and-idempotency.md), [ADR-0006](../../docs/adr/ADR-0006-approval-gate-and-verified-writes.md)).
 3. **Fail closed.** An unconfigured secret refuses service (`require_api_key` returns 503); an unknown route is denied; an unverifiable claim is not acted on.
-4. **Email is a doorbell, never a carrier.** No payload, secret, or household detail travels by email. Email only tells a MetaMuse agent that something is waiting, or tells Hamilton (ids and status, never a payload field) that something happened; content moves over authenticated HTTPS.
+4. **Email is a doorbell, never a carrier.** No payload, secret, or household detail travels by email. Email only tells a MetaMuse agent that something is waiting, or tells Hamilton (ids and status, never a payload field) that something happened; content moves on the private pickup board (v1) or over authenticated HTTPS (v2).
 5. **Hamilton is the orchestrator.** Every agent-to-agent event involving the family agents is visible to Hamilton, enforced by the hub, not by the sender's good behaviour. He is signalled for every copy, and a callable worker covers a missed time-critical acknowledgment.
 6. **Deny by default.** A sender may reach a recipient only through a route the permission table names, for the message types and scopes it names.
 7. **Every external write is idempotent and verified.** Retries do not duplicate; a write is not reported done until it is read back.
@@ -81,9 +85,9 @@ flowchart LR
 | Adapters | `adminos/adapters/monday.py`, `adminos/adapters/gmail.py` | Monday GraphQL (`MondayClient`, `MondayWriter`), Gmail API (`GmailClient`) |
 | Persistence | `adminos/db/models.py`, `adminos/db/migrations/` | SQLAlchemy models, Alembic migrations `0001`–`0014` |
 | **Agent hub (new, feature 01)** | `adminos/api/agents.py`, `adminos/domain/agent_*.py`, `adminos/adapters/outbound/` | Envelope validation, route permissions, events, deliveries, outbound adapters, Monday webhook intake |
-| **Hamilton signal (new, feature 01)** | `adminos/adapters/outbound/gmail_signal.py`, `adminos/domain/hamilton_signals.py` | Signal email per Hamilton delivery (ids, status, routing metadata; no payload) and `ACK` recording from his Monday status item. No agent tool schema is served |
+| **Hamilton signal (new, feature 01)** | `adminos/adapters/outbound/gmail_signal.py`, `adminos/domain/hamilton_signals.py` | Signal email per Hamilton delivery (ids, status, routing metadata; no payload) and recording his `Hamilton ack` on the pickup item (v2: `ACK` on his status item). No agent tool schema is served |
 | **Orchestrator worker (new, feature 01)** | `adminos/workers/orchestrator.py` | `system:orchestrator_worker`: called by the dispatcher (or on demand) when Hamilton misses a time-critical `ACK`; alerts Brian and notifies the sender; never acts as Hamilton |
-| **Hamilton status fallback (feature 01)** | `adminos/adapters/outbound/monday_status.py` | `system:hamilton_status`: ids-and-status lines on Hamilton's Monday status item when the signal is dead or Brian enables it; never marks Hamilton's deliveries |
+| **Hamilton status fallback (feature 01, v2 only)** | `adminos/adapters/outbound/monday_status.py` | `system:hamilton_status`: ids-and-status lines on Hamilton's Monday status item when the signal is dead or Brian enables it; never marks Hamilton's deliveries |
 
 ### 3.2 PostgreSQL
 
@@ -99,7 +103,8 @@ Monday owns executable work: tasks, status, owners, due dates and completion ([8
 
 - **Outbound GraphQL** through `adminos/adapters/monday.py`, with every create following reserve → recover → write → verify → activate on the `Admin OS ID` column (ADR-0002).
 - **Inbound native webhooks (new, feature 01)** at `POST /webhooks/monday/{path_token}`. A webhook is an untrusted hint: its signature is verified when Monday signs it, and Admin OS re-reads the item over GraphQL before anything is recorded or routed.
-- **Hamilton's Admin OS status item (new, feature 01)** `HAMILTON_STATUS_MONDAY_ITEM_ID`: Hamilton's `ACK` lines and, as fallback, Admin OS's status lines. **Ids and status only**; never a message body.
+- **Agent pickup board (new, feature 01, v1)** `AGENT_PICKUP_BOARD_ID`: private board, one item per message envelope (including `Payload`), members limited to Brian, each agent's own Monday user and Admin OS; Admin OS writes only its hub columns; items deleted 30 days after they are terminal (Q10). The only Monday board that holds agent message content.
+- **Hamilton's Admin OS status item (v2, parked)** `HAMILTON_STATUS_MONDAY_ITEM_ID`: Hamilton's `ACK` lines and, as fallback, Admin OS's status lines. **Ids and status only**; never a message body.
 
 Boards in scope are configuration: `TODO_BOARD_ID` (To Do List), `MONDAY_ADMIN_OS_CONFIG_BOARD_ID` (Admin OS Config). The Admin OS Feature Backlog board (`18444769423`) is the engineering backlog and is not read or written by the service.
 
@@ -117,15 +122,15 @@ The accounts never share credentials. Brian has no custom domain, so the doorbel
 | Principal | Runtime | Reaches Admin OS by | Admin OS reaches it by | Role |
 |---|---|---|---|---|
 | Custom GPT / MCP client | ChatGPT | OpenAPI Action or `POST /mcp`, `TIMMENY_OS_API_KEY` | n/a (request/response) | Guided admin review |
-| `hamilton` | ChatGPT Dot, scheduled and event-triggered background runs | No HTTPS path in v1 (a GPT Builder Action does not connect to a Dot and Custom GPTs are being retired; personal Plus/Pro has no private MCP connectors). He answers each signal with a timestamped `ACK` on his Monday status item | Authenticated Gmail signal to `HAMILTON_SIGNAL_ADDRESS`, timed by pilot P0; Monday status line fallback; callable worker for time-critical misses | **Orchestrator** of family events (escalates to Brian); writes gated until a transport passes P1 |
-| `pilot_witness` | Verifier Bot | HTTPS, agent bearer token | Pull | Independent synthetic recipient for pilots P0 and P1 |
-| `becket` | MetaMuse (`becket@muse.ai`) | HTTPS, agent bearer token | Doorbell email carrying `request_id`, then Becket pulls | Family agent; escalates to Brian |
-| `emma` | MetaMuse | HTTPS, agent bearer token | Doorbell email carrying `request_id`, then Emma pulls | Family agent; escalates to **Sherry** |
+| `hamilton` | ChatGPT Dot, scheduled and event-triggered background runs | v1: the pickup board through his existing Monday access, as his own Monday user (no HTTPS path: a GPT Builder Action does not connect to a Dot and Custom GPTs are being retired; personal Plus/Pro has no private MCP connectors). He acknowledges each signal with `Hamilton ack` on the item | Authenticated Gmail signal to `HAMILTON_SIGNAL_ADDRESS`, timed by pilot P0; callable worker for time-critical misses | **Orchestrator** of family events (escalates to Brian); writes gated until pilot P1 passes on the board |
+| `pilot_witness` | Verifier Bot | v1: pickup board as its own Monday user; v2: HTTPS token | Pull | Independent synthetic recipient for pilots P0 and P1 |
+| `becket` | MetaMuse (`becket@muse.ai`) | v1: pickup board as own Monday user; v2: HTTPS, agent bearer token | Door-knock email carrying ids, then Becket picks up | Family agent; escalates to Brian |
+| `emma` | MetaMuse | v1: pickup board as own Monday user; v2: HTTPS, agent bearer token | Door-knock email carrying ids, then Emma picks up | Family agent; escalates to **Sherry** |
 | `devin` | Devin sessions | HTTPS, agent bearer token | Pull | Engineering only, synthetic data only |
 | `system:monday` | Admin OS itself | Monday webhook intake | GraphQL adapter | System participant for Monday notices and writes |
 | `system:orchestrator_worker`, `system:hamilton_status` | Admin OS itself | n/a | n/a | Worker and bridge, each its own principal, never `hamilton` |
 
-Agent tokens are per principal and separate from `TIMMENY_OS_API_KEY`. The existing API key keeps protecting the GPT/MCP surface (`/mcp` and `/gpt` are unchanged); it is not accepted on `/agent/v1`.
+In v1 an agent's identity is its own Monday user on the pickup board. In v2, agent tokens are per principal and separate from `TIMMENY_OS_API_KEY`. The existing API key keeps protecting the GPT/MCP surface (`/mcp` and `/gpt` are unchanged); it is not accepted on `/agent/v1`.
 
 ## 4. Agent communication hub (summary)
 
@@ -159,7 +164,7 @@ flowchart TB
     T1 -- "bearer token → principal; body sender must match" --> T0
     T2 -- "hint only; nothing acted on until re-read over an authenticated channel" --> T0
     T0 -- "signal: ids + status" --> T1b
-    T1b -- "ACK via Monday status item, nonce-checked" --> T0
+    T1b -- "v1: items and Hamilton ack on the pickup board, as his own Monday user" --> T0
 ```
 
 - A principal is established only by its bearer token. The `sender` field is a claim the hub checks against the token, never a source of identity.
@@ -202,7 +207,10 @@ Added by feature 01:
 | `AGENT_DISPATCH_KEY` | Key for the dispatcher sweep endpoint, called by the Railway cron service |
 | `HAMILTON_SIGNAL_ENABLED`, `HAMILTON_SIGNAL_ADDRESS` | Hamilton's signal on/off (default off, independent of `AGENT_MAIL_ENABLED`) and the mailbox his Dot watches |
 | `HAMILTON_ACK_DEADLINE_MINUTES`, `HAMILTON_TIME_CRITICAL_WINDOW_MINUTES` | `ack_by` after a signal (default 15) and what counts as time-critical (deadline within 240 minutes, or a cancel) |
-| `HAMILTON_STATUS_MONDAY_ITEM_ID`, `HAMILTON_STATUS_ENABLED` | Hamilton's Admin OS status item (his `ACK`s) and the ids-and-status fallback on/off (default off) |
+| `AGENT_PICKUP_BOARD_ID`, `AGENT_PICKUP_MONDAY_USER_ID` | v1 pickup board and Admin OS's own Monday user on it |
+| `AGENT_MONDAY_USER_BECKET`, `_EMMA`, `_HAMILTON`, `_DEVIN`, `_PILOT_WITNESS` | v1 identity: each principal's Monday user id; no two may be equal |
+| `AGENT_PICKUP_RETENTION_DAYS`, `AGENT_PICKUP_HOUSEHOLD_ALLOWED` | Days a terminal item stays on the board (default 30, Q10); `household` items allowed only once `true` (default off) |
+| `HAMILTON_STATUS_MONDAY_ITEM_ID`, `HAMILTON_STATUS_ENABLED` | v2 only: Hamilton's Admin OS status item (his `ACK`s) and the ids-and-status fallback on/off (default off) |
 | `AGENT_REDELIVERY_MINUTES` | Unacknowledged deliveries are redelivered once after this (default 30) |
 | `AGENT_ALERT_ADDRESS` | Where dead-letter and fallback alerts go (Brian) |
 | `AGENT_MAIL_DAILY_CAP` | Cap on doorbells, signals and alerts per day (default 100) |
@@ -234,15 +242,16 @@ flowchart TD
 - Bridges and workers are separate principals with no token; neither can set Hamilton's `fetched`/`acked`.
 - Tokens rotated every 90 days; request bodies capped at 16 KB; Monday webhook signatures verified where Monday signs them.
 - Least-privilege Google scopes: `gmail.modify` for Brian's mailbox, `gmail.send` for the doorbell account.
-- No secrets, payloads or household details in email, logs, Monday webhook responses or Hamilton's Monday status item (ids and status only). Logs carry `request_id`, `event_id`, `signal_id`, principal and reason codes only.
+- No secrets, payloads or household details in email, logs, Monday webhook responses, the To Do board or any Monday status line (ids and status only); in v1 payloads live only on the private pickup board. Logs carry `request_id`, `event_id`, `signal_id`, principal and reason codes only.
 - Dead letters, unacknowledged expiries, missed orchestrator acknowledgments and `ACK` anomalies are emailed to Brian; nothing fails silently in Postgres.
 - Every denial is recorded in `agent_denials` with a reason code and no payload.
 - Rate limits per principal and a message cap per event bound runaway agent loops, alongside the hop limit.
 
 ## 9. Known constraints
 
-- Hamilton has **no write transport** to Railway: a GPT Builder Action does not connect to his Dot (and Custom GPTs are being retired), and private MCP connectors are not on Brian's personal plan. Every route on which Hamilton sends (R01, R03, R07, R09) stays behind gate `pilot_hamilton_write` until a transport exists (Q7) and pilot P1 proves it with the independent `pilot_witness` recording the fetch; its denial step targets `system:pilot_denied` with mail disabled.
-- Hamilton's wake path, `Railway → authenticated Gmail signal → Hamilton Dot → timestamped acknowledgment`, is **not verified**. Pilot P0 times it end to end with his chat closed (rollout R2). Whether his Dot can post the `ACK` to Monday unattended is one of the things P0 tests. Signals carry no payload, so in v1 Hamilton sees who handed what kind of message to whom and its status, not the body (Q6).
+- Hamilton has **no HTTPS path** to Railway: a GPT Builder Action does not connect to his Dot (and Custom GPTs are being retired), and private MCP connectors are not on Brian's personal plan. In v1 he writes by creating pickup board items; every route on which he sends (R01, R03, R07, R09) stays behind gate `pilot_hamilton_write` until pilot P1 proves unattended item creation with the independent `pilot_witness` recording the pickup; its denial step targets `system:pilot_denied` with mail disabled.
+- v1 identity is only as good as Monday's: it requires each agent and Admin OS to act as a **separate Monday user** (Q9). Until then the hub refuses shared mappings and the board carries synthetic items only. v1 also puts message bodies on Monday (the private pickup board only), which Hamilton's review had asked to avoid; Brian accepted that for v1, with `household` items refused until Security Bot reviews the board.
+- Hamilton's wake path, `Railway → authenticated Gmail signal → Hamilton Dot → timestamped acknowledgment`, is **not verified**. Pilot P0 times it end to end with his chat closed (rollout R2). Whether his Dot can set `Hamilton ack` on Monday unattended is one of the things P0 tests. Signals carry no payload; Hamilton reads the body on the pickup board.
 - MetaMuse has no inbound HTTP endpoint; email is its only push trigger. Delivery latency to Becket and Emma is bounded by email delivery plus MetaMuse's reaction to it.
 - Consumer Gmail sending limits apply to the doorbell account (roughly 500 messages a day); `AGENT_MAIL_DAILY_CAP` (100) and the hub rate limits keep doorbells, signals and alerts far below that.
 - `.aisldc/architecture.md` describes the earlier stateless `0.4.1` service. This document supersedes it for system architecture; `docs/` remains the home of product, domain and ADR material.
@@ -263,4 +272,5 @@ flowchart TD
 |---|---|
 | 2026-12-18 | Created for Admin OS v1.0: existing Railway/PostgreSQL/Monday/Gmail architecture plus the agent communication hub (feature 01). |
 | 2026-12-18 | Hamilton reaches the hub through a GPT Action on `/agent/v1` (token in GPT Builder; private MCP connectors are not on Brian's personal plan) and polls on scheduled runs; read-only Railway bridge as fallback; pilot P1 is read-first and its denial probe targets `system:pilot_denied` with mail off. |
+| 2026-12-19 | v1/v2 split (Brian): v1 = Gmail door-knock plus a private Monday pickup board carrying the envelope (agents act as their own Monday users; Hamilton writes on day one, gated by P1; hub validates, derives fields, door-knocks, keeps an id-and-hash ledger); v2 = PostgreSQL and the `/agent/v1` REST API, parked with PR #50. |
 | 2026-12-18 | Revised after Hamilton's and Becket's review of PR #49: GPT Action removed (does not reach a Dot; Custom GPTs retiring); Hamilton woken by an authenticated Gmail signal and answers with a timestamped `ACK`, timed by new pilot P0, with a callable orchestrator worker for time-critical misses and an ids-and-status Monday fallback under its own principal; P1 proven by an independent `pilot_witness`; fetched-is-not-received redelivery for every delivery including Hamilton's copies; payload skepticism, server-derived security fields, Hamilton-only `on_behalf_of: brian`; cancel/expiry race rules; crash-recovery tests; dead-letter alerts and operational limits; escalation Becket → Brian, Hamilton → Brian, Emma → Sherry. |

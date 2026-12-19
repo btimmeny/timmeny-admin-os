@@ -2,7 +2,9 @@
 
 **Parent:** [agent-api-contract.md](./agent-api-contract.md) · **Test file:** `tests/test_agent_hub.py` (plus `tests/test_agent_routes.py`, `tests/test_hamilton_signal.py`, `tests/test_orchestrator_worker.py`, `tests/test_hamilton_status.py`, `tests/test_agent_crash_recovery.py`, `tests/test_doorbell_email.py`, `tests/test_monday_webhook.py`)
 
-Every row is an automated pytest case. All records are synthetic. No test reaches Gmail, Monday, MetaMuse or ChatGPT: adapters are replaced with recording fakes and HTTP is mocked the way the existing suite mocks Monday and Gmail.
+Every row is an automated pytest case. All records are synthetic.
+
+**v1 / v2.** In v1 every pipeline row (`RO`, `DL`, `SD`, `OB`, `CX`, `DU`, `HP`, `ST`, `OR`, `RD`, `DB`, `HS`, `OW`, `OP`, `MW`, `RT`, `SC`, and `CR-03`–`CR-05`, `CR-07`) is driven through the pickup intake: the fixture creates a `FakeMonday` pickup item as the sender's Monday user, and "`403 route_denied`" means `Hub status = rejected`, `Hub reason = route_denied`, one denial row, no door-knock. `AU`, `FE`, `AS`, `HB` and `CR-01`/`CR-02`/`CR-06` exercise the v2 HTTPS surface and are written when v2 is un-parked. Section 15 (`PK`) is v1 only. No test reaches Gmail, Monday, MetaMuse or ChatGPT: adapters are replaced with recording fakes and HTTP is mocked the way the existing suite mocks Monday and Gmail.
 
 ## 1. Fixtures
 
@@ -17,6 +19,7 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | Fakes | `FakeDoorbell` records `(to, subject, body)` for doorbells, signals and alerts; `FakeMonday` records GraphQL calls, including updates on the status item `9000000001` (`HAMILTON_STATUS_MONDAY_ITEM_ID`) |
 | Canary | Every payload text field in fixtures contains `SYNTHETIC-CANARY-7731`; it must never appear in an email, a Monday call or a log line |
 | Restart | `restart_app()` disposes the app and its session, builds a new one against the same database, and runs its startup sweep |
+| Monday users (v1) | `MU_BECKET=91001`, `MU_EMMA=91002`, `MU_HAMILTON=91003`, `MU_WITNESS=91004`, `MU_ADMINOS=91000`; pickup board `9100000000` |
 
 "Nothing written" in the tables below means: no new `agent_messages`, `agent_deliveries`, `agent_events` row, no transition, and `FakeDoorbell` unchanged.
 
@@ -236,7 +239,7 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | MW-07 | Missing item | re-read returns nothing → `item_missing`; no notice |
 | MW-08 | Opaque response | every case after the path check returns `200 {}` |
 | MW-09 | Bad signature | signed webhook type, JWT signed with another secret | receipt `bad_signature`; no GraphQL call; one alert in the hour |
-| MW-10 | `ACK` on the status item | webhook for item `9000000001`; re-read returns an `ACK` update and an Admin OS status line | receipt `ack_recorded`; one `hamilton_signal_acks` row; status line ignored; no notice |
+| MW-10 | v2: `ACK` on the status item | webhook for item `9000000001`; re-read returns an `ACK` update and an Admin OS status line | receipt `ack_recorded`; one `hamilton_signal_acks` row; status line ignored; no notice |
 | MO-01 | Create, no duplicates | hamilton `monday.create_item` → reserve, create, read back, mapping `verified`; reply `done`, `verified: true` |
 | MO-02 | Create, duplicate candidate | duplicate report non-empty → no create call; reply `needs_human` |
 | MO-03 | Create retry adopts | first create returns 5xx after Monday created the item → retry finds the `admin_os_id` and adopts; one item |
@@ -325,3 +328,25 @@ Every row is an automated pytest case. All records are synthetic. No test reache
 | SC-02 | Models match schema | for a generated set of valid and invalid envelopes, Pydantic and JSON Schema agree |
 | SC-03 | Unknown field | any extra top-level or payload field → `422 schema_invalid` |
 | SC-04 | Revised fields | a `reply` with `outcome: stopped` and `after_terminal: true`, and a `handoff` without `on_behalf_of`, validate; an envelope without `scope` validates; `system:pilot` is not an `agent_id` |
+
+## 15. v1 pickup board — `PK`
+
+| Id | Case | Setup | Expected |
+|---|---|---|---|
+| PK-01 | Board schema checked | pickup board missing the `Hub status` column | startup refuses with a named missing column |
+| PK-02 | Shared Monday user refused | `AGENT_MONDAY_USER_BECKET` and `AGENT_MONDAY_USER_HAMILTON` both `91001` | loader refuses to start |
+| PK-03 | Creator is not the sender | item with `Sender = becket` created by `MU_EMMA` | `rejected`, `sender_mismatch`; one denial; no door-knock; item moved to `Rejected` |
+| PK-04 | Creator is not a principal | item created by an unmapped Monday user | `rejected`, `sender_mismatch` |
+| PK-05 | Pickup by the wrong user | `H1` accepted; `Picked up` set by `MU_BECKET` | ignored; `wrong_author` alert; delivery not `fetched` |
+| PK-06 | Hub never writes agent columns | every PK and pipeline case | `FakeMonday` records no write by `MU_ADMINOS` to `Picked up` or `Hamilton ack`, and none to sender columns |
+| PK-07 | Tampered item | `H1` accepted; `Payload` edited afterwards | `Hub status = tampered`, reason `envelope_changed`; door-knocks stop; one alert |
+| PK-08 | Webhook lost | `H1` item in `Submitted`, no webhook; sweep at +2 min | validated and accepted once |
+| PK-09 | Restart after accept, before door-knock | ledger row and hub columns written, knock patched to raise `SystemExit`; `restart_app()` | exactly one door-knock (and one Hamilton signal) by the startup sweep; no second acceptance |
+| PK-10 | Retention | `Closed` item, clock at terminal + 30 days; sweep | item deleted from the board; ledger row kept with ids and hashes |
+| PK-11 | Household refused before Q9 sign-off | `H1` with `Classification = household`, `AGENT_PICKUP_HOUSEHOLD_ALLOWED` unset | `rejected`, `classification_denied` |
+| PK-12 | Hamilton ack by Hamilton | `H1` accepted; `Hamilton ack` set by `MU_HAMILTON` | `hamilton_signal_acks` `accepted`; copy `acked` |
+| PK-13 | Hamilton ack by someone else | as PK-12, set by `MU_BECKET` | `wrong_author`; copy unchanged; alert |
+| PK-14 | Duplicate item | `H1` created twice with the same `Dedupe key` and payload | second item `rejected`, `duplicate`, `Hub reason` names the first `Request ID`; one ledger row |
+| PK-15 | Door-knock content | `H1` accepted, canary in `Payload` | door-knock body has `request_id` and pickup item id only; canary absent |
+| PK-C1 | Control | `H1` created by `MU_BECKET` | `accepted`; `Request ID`, `Scope = family.handoff`, `Hop = 0`, `Orchestrator = hamilton` written by `MU_ADMINOS`; one door-knock to Emma, one signal to Hamilton |
+

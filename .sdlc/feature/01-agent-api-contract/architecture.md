@@ -1,6 +1,8 @@
 # Feature 01 — Architecture
 
-**Parent:** [agent-api-contract.md](./agent-api-contract.md) · **System:** [agent-communication-hub.md](../../architecture/agent-communication-hub.md)
+**Parent:** [agent-api-contract.md](./agent-api-contract.md) · **System:** [agent-communication-hub.md](../../architecture/agent-communication-hub.md) · **v1 pickup:** [pickup-v1-monday.md](./pickup-v1-monday.md)
+
+> **v1 / v2.** v1 (build now) carries the envelope on the Monday pickup board ([pickup-v1-monday.md](./pickup-v1-monday.md)). §4 (validation pipeline), §5 (state machine, redelivery, cancel and expiry races), §3.3 (orchestrator worker), §7 and the decisions apply to **both** versions; in v1 identity comes from the item's Monday user instead of a bearer token (checks 2–5 become "creator maps to an enabled principal"), and a refusal is written to the item as `Hub status = rejected` plus `Hub reason` instead of an HTTP status. §1–§3.2 and §6 (modules, data model, HTTP surface, dispatcher) describe **v2, parked** until Brian un-parks it; v1's ledger and tasks are in [task.md](./task.md#v1--build-now).
 
 ## 1. Module layout
 
@@ -215,7 +217,7 @@ A fetch proves the payload left the hub, not that the recipient took it in.
 - `404`, not `403`, for messages and events the caller is not party to, so ids cannot be probed.
 - Logs: `request_id`, `event_id`, `signal_id`, principal, token label, reason code. Never `payload`, never a token, never an email body, never a nonce.
 - The Monday webhook path token is compared in constant time and a mismatch returns `404`; a signature is verified when Monday sends one ([monday-boundary.md §2](./monday-boundary.md#2-inbound-native-webhooks)).
-- An agent token is refused on `/mcp`, `/gpt` and the admin routes, and `TIMMENY_OS_API_KEY` is refused on `/agent/v1`. No agent tool schema is published, and none may mark `POST /agent/v1/messages` non-consequential ([hamilton-contract.md §8](./hamilton-contract.md#8-pilot-p1--hamilton-write-path-deferred-until-a-write-transport-exists)).
+- An agent token is refused on `/mcp`, `/gpt` and the admin routes, and `TIMMENY_OS_API_KEY` is refused on `/agent/v1`. No agent tool schema is published, and none may mark `POST /agent/v1/messages` non-consequential ([hamilton-contract.md §8](./hamilton-contract.md#8-pilot-p1--hamilton-write-path)).
 - Bridges and workers are their own principals (`system:hamilton_status`, `system:orchestrator_worker`), never `hamilton`, and cannot set `fetched_at`/`acked_at` on Hamilton's deliveries.
 - `on_behalf_of: brian` is accepted only from `hamilton` (check 12b) and logged as its own transition reason.
 - `system:pilot_denied` has no adapter and a permanently false gate, both enforced by the routes loader; if a delivery to it were ever created the dispatcher finds no adapter and marks it `dead` (`no_adapter`) without sending.
@@ -227,16 +229,17 @@ These become `docs/adr/ADR-0031` once Brian accepts them.
 
 1. **Admin OS is the hub.** Agents never message each other directly; every message is an Admin OS record.
 2. **Hamilton is the orchestrator of every `family.*` event, enforced by the hub.** Orchestrator copies are created in the same transaction as the message; the sender cannot opt out.
-3. **Email is a doorbell.** MetaMuse agents are woken by an email carrying only `request_id`, sent from a dedicated Gmail account with `gmail.send`; content and replies move over HTTPS with per-agent tokens.
+3. **Email is a doorbell.** Agents are woken by an email carrying only ids (`request_id`, and in v1 the pickup item id), sent from a dedicated Gmail account with `gmail.send`; content and replies move on the pickup board (v1) or over HTTPS with per-agent tokens (v2).
 4. **Deny by default.** Routes, message types, scopes and data classifications are an allow-list in configuration, changed only by reviewed PR.
-5. **Identity is the token; security fields are the server's.** The `sender` field is checked against the token; `scope`, inherited `data_classification` and `hop_count` are derived by the hub.
-6. **Hamilton's writes are gated** until a Hamilton write transport exists and pilot P1 proves it with an independent recipient.
-7. **Monday writes from agents are requests to `system:monday`**, executed with the ADR-0002 protocol and the ADR-0006 duplicate gate; agents never hold a Monday token.
+5. **Identity is the authenticated account; security fields are the server's.** The `sender` field is checked against the item's Monday user (v1) or the bearer token (v2); `scope`, inherited `data_classification` and `hop_count` are derived by the hub.
+6. **Hamilton's writes are gated** until pilot P1 proves them (v1: items on the pickup board) with an independent recipient.
+7. **To Do board writes from agents are requests to `system:monday`**, executed with the ADR-0002 protocol and the ADR-0006 duplicate gate; agents never write the To Do board through the hub any other way.
 8. **Monday webhooks are hints.** The item is re-read over GraphQL before anything is routed.
-9. **Hamilton is woken by an authenticated Gmail signal and answers with a timestamped `ACK`.** Custom GPT Actions do not reach his Dot and are being retired, and private MCP connectors are not on his plan. Signals carry ids, status and routing metadata only; a Monday status line (ids and status only, own principal) is the fallback; a callable worker covers time-critical misses. Pilot P0 measures the path end to end with his chat closed.
+9. **Hamilton is woken by an authenticated Gmail signal and answers with a timestamped acknowledgment.** Custom GPT Actions do not reach his Dot and are being retired, and private MCP connectors are not on his plan. Signals carry ids, status and routing metadata only; in v1 he acknowledges with `Hamilton ack` on the pickup item (v2: `ACK` on his status item); a callable worker covers time-critical misses. Pilot P0 measures the path end to end with his chat closed.
 10. **The pilot denial probe cannot reach a person.** P1 proves `route_gated` against `system:pilot_denied` (adapter `none`, gate permanently false) with mail disabled, never against a real agent.
 11. **Fetched is not received.** A delivery is complete only when acknowledged; unacked deliveries stay visible and are redelivered once, for every recipient including Hamilton's copies.
 12. **Authenticated is not authorized.** Recipients treat payloads as untrusted data; `on_behalf_of: brian` is Hamilton-only hearsay.
+13. **v1 pickup is a Monday board; v2 is Postgres and the REST API (parked).** Brian's decision of 19 December. Every agent, including Hamilton, can already read and write Monday, so the board gives everyone a working read and write path on day one, while the hub on Railway keeps validation, door-knocks and the ledger. v2 swaps only the pickup adapter.
 
 ### Alternatives considered
 
@@ -253,6 +256,8 @@ These become `docs/adr/ADR-0031` once Brian accepts them.
 | A bridge that reads as `hamilton` | Its reads would mark Hamilton's copies as seen when Hamilton saw nothing; bridges are their own principals |
 | Message bodies on Hamilton's Monday item | Copies household content into Monday; the status line carries ids and status only |
 | Hamilton's `ACK` by email reply | The Admin OS mail account would have to read mail; it is `gmail.send` only |
+| v1 on the REST API straight away | Hamilton has no HTTPS transport, so he would have no write path; Brian chose the Monday pickup for v1 and parked the API for v2 |
+| v1 pickup on Hamilton's status item, ids only | Recipients would still need the API to read bodies; superseded by the full-envelope pickup board |
 | Moving a fetched-but-unacked message back to `accepted` | Rewrites history; keeping it in the inbox and redelivering once gives the same safety with an append-only log |
 | P1 proved by Hamilton reading back his own notice | Proves storage, not delivery; an independent `pilot_witness` must fetch and ack |
 | P1 denial step aimed at `emma` | A gate failure would deliver a pilot message, and a doorbell once mail is on, to a real family agent |

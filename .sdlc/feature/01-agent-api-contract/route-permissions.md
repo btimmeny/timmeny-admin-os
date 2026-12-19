@@ -5,7 +5,7 @@
 ## 1. Rules
 
 1. **Deny by default.** A message is allowed only when one route row matches its sender, recipient and `message_type`, the row lists its derived `scope`, the scope allows its `data_classification`, and the row's gate (if any) is on. Everything else is refused and recorded in `agent_denials`.
-2. **Identity comes from the token.** The route is checked against the token's principal; a `sender` field that differs is refused before routing (`sender_mismatch`). A token is bound to one principal; no bridge, worker or test harness ever authenticates as another principal.
+2. **Identity comes from the authenticated account.** v1: the Monday user who created the pickup item (and who changed `Picked up` or `Hamilton ack`), mapped to one principal by `monday_user_env`; the loader refuses to start if two principals map to the same Monday user. v2: the bearer token's principal. A `sender` field that differs is refused before routing (`sender_mismatch`). No bridge, worker or test harness ever acts as another principal.
 3. **The hub derives the security fields.** `scope` is derived from the event (for any message that joins one) or from the route, `message_type` and payload kind ([architecture.md §4](./architecture.md#4-validation-pipeline), check 10). `data_classification` is inherited from the event after its first message (check 12). `hop_count` is computed. A caller value that disagrees is refused (`scope_mismatch`, `classification_mismatch`, `hop_count_mismatch`), never used.
 4. **Scope is a boundary, not a label.** Household data never leaves `family.*` and `monday.todo`. `engineering.request` does not accept `household`, so household content can never route to Devin. `pilot.synthetic` accepts only `synthetic`, and every `synthetic` message must carry the literal `SYNTHETIC`.
 5. **Replies follow the parent.** A `reply`, `ack` or `cancel` keeps its parent's scope, classification and event, and its recipient is fixed by the parent (check 19). A route row is still required in the reply's direction.
@@ -17,17 +17,17 @@
 
 ## 2. Principals
 
-| `agent_id` | Kind | Outbound adapter | Can authenticate | Escalates to |
-|---|---|---|---|---|
-| `hamilton` | agent | `gmail_signal` → `HAMILTON_SIGNAL_ADDRESS` | no token in v1 (no transport; Q7) | Brian |
-| `becket` | agent | `doorbell_email` → `becket@muse.ai` | yes | Brian |
-| `emma` | agent | `doorbell_email` → `EMMA_MAIL_ADDRESS` | yes | **Sherry** |
-| `devin` | agent | `pull` | yes | Brian |
-| `pilot_witness` | agent (synthetic) | `pull` | yes; token held by Verifier Bot only | Brian |
-| `system:monday` | system | `monday_graphql` | no — hub writes as it | — |
-| `system:orchestrator_worker` | system | `none` | no — hub writes as it | — |
-| `system:hamilton_status` | system | `none` (writes Monday status lines, not messages) | no | — |
-| `system:pilot_denied` | system | `none` (no outbound adapter) | no | — |
+| `agent_id` | Kind | Outbound adapter | v1 identity (Monday user) | v2 identity | Escalates to |
+|---|---|---|---|---|---|
+| `hamilton` | agent | `gmail_signal` → `HAMILTON_SIGNAL_ADDRESS` | `AGENT_MONDAY_USER_HAMILTON` | no token until a transport exists (Q7) | Brian |
+| `becket` | agent | `doorbell_email` → `becket@muse.ai` | `AGENT_MONDAY_USER_BECKET` | token | Brian |
+| `emma` | agent | `doorbell_email` → `EMMA_MAIL_ADDRESS` | `AGENT_MONDAY_USER_EMMA` | token | **Sherry** |
+| `devin` | agent | `pull` | `AGENT_MONDAY_USER_DEVIN` (optional; Devin's routes wait until set) | token | Brian |
+| `pilot_witness` | agent (synthetic) | `pull` | `AGENT_MONDAY_USER_PILOT_WITNESS`, held by Verifier Bot only | token held by Verifier Bot only | Brian |
+| `system:monday` | system | `monday_graphql` | hub writes as it (Admin OS's Monday user) | hub writes as it | — |
+| `system:orchestrator_worker` | system | `none` | hub writes as it | hub writes as it | — |
+| `system:hamilton_status` | system | `none` (v2 status lines, not messages) | not used | hub | — |
+| `system:pilot_denied` | system | `none` (no outbound adapter) | never | never | — |
 
 ## 3. Scopes
 

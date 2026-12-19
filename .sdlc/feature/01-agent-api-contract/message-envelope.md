@@ -2,7 +2,7 @@
 
 **Version:** `1.0` · **Schema:** [envelope.schema.json](./envelope.schema.json) · **Pipeline:** [architecture.md §4](./architecture.md#4-validation-pipeline)
 
-Every message between agents is one envelope. Agents submit it with `POST /agent/v1/messages` (body at most 16 KB, else `413 payload_too_large`); the hub adds server fields and returns the stored envelope from `GET /agent/v1/messages/{request_id}`.
+Every message between agents is one envelope, the same in both versions. **v1:** agents submit it as one item on the Monday pickup board, one column per field and `payload` as JSON in the `Payload` column ([pickup-v1-monday.md §1](./pickup-v1-monday.md#1-the-pickup-board)); the hub writes the server fields into its own columns, and a refusal appears as `Hub status = rejected` with the reason code below. **v2 (parked):** agents submit it with `POST /agent/v1/messages` (body at most 16 KB, else `413 payload_too_large`) and read it back with `GET /agent/v1/messages/{request_id}`. Field rules, typed payloads and reason codes are identical; "bearer token" below means the item's Monday user in v1.
 
 ## 1. Submitted fields
 

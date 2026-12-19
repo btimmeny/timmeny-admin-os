@@ -2,11 +2,13 @@
 
 **Parent:** [architecture.md](./architecture.md) · **Existing decisions:** [ADR-0002](../../../docs/adr/ADR-0002-monday-identity-and-idempotency.md), [ADR-0005](../../../docs/adr/ADR-0005-duplicate-review-before-monday-writes.md), [ADR-0006](../../../docs/adr/ADR-0006-approval-gate-and-verified-writes.md), [ADR-0024](../../../docs/adr/ADR-0024-a-monday-scope-is-exact-or-it-does-not-look.md)
 
-Agents never hold a Monday token and never call Monday through Admin OS directly. Monday reaches agents as `system:monday` notices; agents reach Monday by sending `system:monday` a request that Admin OS executes with its own token and its existing write protocol.
+For the **To Do List board**, agents never call Monday through Admin OS directly: Monday reaches agents as `system:monday` notices, and agents reach the board by sending `system:monday` a request that Admin OS executes with its own token and its existing write protocol.
+
+In **v1** the agents also act on Monday directly, as their own Monday users, on one other board: the private **pickup board** that carries the message envelope ([pickup-v1-monday.md](./pickup-v1-monday.md)).
 
 ## 1. Boards
 
-Only the To Do List board (`TODO_BOARD_ID`) is in scope; payloads say `board: "todo"` and the id is resolved server-side, so no message can point a write or a webhook at another board. The Admin OS Feature Backlog board is engineering tooling and is not connected to the hub.
+Two boards are in scope. The To Do List board (`TODO_BOARD_ID`) for `system:monday` requests: payloads say `board: "todo"` and the id is resolved server-side, so no message can point a write at another board. The pickup board (`AGENT_PICKUP_BOARD_ID`, v1) for the envelope itself; Admin OS writes only its hub columns there. The Admin OS Feature Backlog board is engineering tooling and is not connected to the hub.
 
 ## 2. Inbound: native webhooks
 
@@ -23,9 +25,10 @@ Only the To Do List board (`TODO_BOARD_ID`) is in scope; payloads say `board: "t
 | 2 | Body is `{"challenge": "<value>"}` → respond `200` with the same JSON (Monday's registration handshake); nothing else |
 | 3 | Body larger than 64 KB or not JSON → `200`, receipt `ignored` |
 | 4 | Read only the board id and item id from the body (confirm the current field names against Monday's webhook documentation when building). Every other field is ignored |
-| 5 | Board id is not `TODO_BOARD_ID` and item is not `HAMILTON_STATUS_MONDAY_ITEM_ID` → receipt `ignored` |
+| 5 | Board id is not `TODO_BOARD_ID` or `AGENT_PICKUP_BOARD_ID` (v2: and item is not `HAMILTON_STATUS_MONDAY_ITEM_ID`) → receipt `ignored` |
+| 5a | Board is `AGENT_PICKUP_BOARD_ID` → re-read the item, its creator and the changed column's author over GraphQL and hand it to the pickup intake ([pickup-v1-monday.md §2](./pickup-v1-monday.md#2-lifecycle-on-the-board)); changes Admin OS made itself are ignored; receipt `pickup_routed`; stop |
 | 6 | SHA-256 of the body already in `monday_webhook_receipts` → receipt `duplicate` |
-| 6a | Item is `HAMILTON_STATUS_MONDAY_ITEM_ID` → re-read its recent updates over GraphQL, record each `ACK` line ([hamilton-contract.md §4](./hamilton-contract.md#4-the-acknowledgment)), ignore Admin OS's own `[Admin OS status]` lines; receipt `ack_recorded`; stop (no notice) |
+| 6a | v2 only: item is `HAMILTON_STATUS_MONDAY_ITEM_ID` → re-read its recent updates over GraphQL, record each `ACK` line ([hamilton-contract.md §4](./hamilton-contract.md#4-the-acknowledgment)), ignore Admin OS's own `[Admin OS status]` lines; receipt `ack_recorded`; stop (no notice) |
 | 7 | Item was written by Admin OS within the last 10 minutes (an `external_mappings` row for it updated in that window) → receipt `self_caused`; prevents a hub → Monday → hub loop |
 | 8 | Re-read the item over GraphQL with `MondayClient` (read-only class). Not found → `item_missing`, or `change: deleted` if a mapping exists |
 | 9 | Hub writes a `notice` from `system:monday` to `hamilton`, `scope: monday.todo`, `payload.kind: monday.item_changed`, values from the re-read item only; receipt `routed` with its `request_id` |
@@ -49,11 +52,11 @@ ADR-0006's classification-confidence gate is about evidence the classifier infer
 
 - Existing Monday reads and writes (`adminos/adapters/monday.py`, review execution, the legacy todo routes) are unchanged.
 - Becket's own Monday polling integration is outside Admin OS and is unchanged.
-- `MONDAY_API_TOKEN` stays the only Monday credential.
+- `MONDAY_API_TOKEN` stays Admin OS's only Monday credential. In v1 its Monday user must be different from every agent's (Q9), because the pickup intake tells principals apart by Monday user.
 
-## 5. Hamilton's Admin OS status item
+## 5. Hamilton's Admin OS status item (v2, parked)
 
-One Monday item, `HAMILTON_STATUS_MONDAY_ITEM_ID`, is the channel for Hamilton's `ACK`s and, when enabled, for path B status lines ([hamilton-contract.md §5](./hamilton-contract.md#5-monday-status-fallback-and-bridge-identity-rules)).
+Not used in v1, where Hamilton acknowledges on the pickup item itself. In v2, one Monday item, `HAMILTON_STATUS_MONDAY_ITEM_ID`, is the channel for Hamilton's `ACK`s and, when enabled, for path B status lines ([hamilton-contract.md §5](./hamilton-contract.md#5-monday-status-fallback-and-bridge-identity-rules)).
 
 - **Ids and status only, in both directions.** Admin OS's lines carry `signal_id`, nonce, `request_id`, `event_id`, delivery role, state and `ack_by`. Hamilton's lines carry `ACK`, `signal_id`, nonce and a timestamp. No message body, intent, title, topic, reason, sender or recipient ever goes on the item, whatever the `data_classification`.
 - Admin OS writes there as `system:hamilton_status` (audited in `agent_bridge_posts`), never as `hamilton`, and reading the item never marks a Hamilton delivery `fetched` or `acked`; only an `accepted` `ACK` does.

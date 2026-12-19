@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/btimmeny/timmeny-admin-os/.sdlc/feature/01-agent-api-contract/envelope.schema.json",
   "title": "Admin OS agent message envelope (submitted)",
-  "description": "What an agent POSTs to /agent/v1/messages. Server fields (request_id, state, created_at, orchestrator) are not accepted here. Business checks that need the database (routes, dedupe, reply_ref, hop limit, time window relative to now) are in architecture.md section 4.",
+  "description": "What an agent POSTs to /agent/v1/messages (16 KB maximum). Server fields (request_id, state, created_at, orchestrator) are not accepted here. scope is derived by the hub and, if sent, must equal the derived value; data_classification is required on a message that opens an event and inherited otherwise; hop_count is computed and, if sent, must match. Business checks that need the database or the sender's identity (routes, derived scope, inherited classification, SYNTHETIC marker, on_behalf_of only from hamilton, dedupe, reply_ref, hop limit, time window relative to now) are in architecture.md section 4.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,8 +10,6 @@
     "sender",
     "recipient",
     "message_type",
-    "scope",
-    "data_classification",
     "payload",
     "expires_at",
     "dedupe_key"
@@ -77,7 +75,7 @@
     }
   ],
   "$defs": {
-    "agent_id": {"enum": ["hamilton", "becket", "emma", "devin", "system:monday", "system:pilot", "system:pilot_denied"]},
+    "agent_id": {"enum": ["hamilton", "becket", "emma", "devin", "pilot_witness", "system:monday", "system:orchestrator_worker", "system:pilot_denied"]},
     "text_200": {"type": "string", "minLength": 1, "maxLength": 200},
     "text_4000": {"type": "string", "minLength": 1, "maxLength": 4000},
     "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
@@ -95,7 +93,7 @@
     "payload_handoff": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "intent", "body", "on_behalf_of", "origin"],
+      "required": ["kind", "intent", "body", "origin"],
       "properties": {
         "kind": {"const": "handoff"},
         "intent": {"$ref": "#/$defs/text_200"},
@@ -112,8 +110,9 @@
       "required": ["kind", "outcome", "body"],
       "properties": {
         "kind": {"const": "reply"},
-        "outcome": {"enum": ["done", "declined", "partial", "needs_human"]},
-        "body": {"$ref": "#/$defs/text_4000"}
+        "outcome": {"enum": ["done", "declined", "partial", "stopped", "needs_human"]},
+        "body": {"$ref": "#/$defs/text_4000"},
+        "after_terminal": {"type": "boolean", "default": false}
       }
     },
     "payload_ack": {

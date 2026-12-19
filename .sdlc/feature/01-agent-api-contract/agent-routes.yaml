@@ -1,22 +1,36 @@
 # Agent route-permission table. Ships as config/agent-routes.yaml.
 # Deny by default: anything not listed under `routes` is refused with route_denied.
 # Changing this file is an architecture change and needs Brian's approval on the PR.
-version: 1
+# Scope is derived by the hub (architecture.md section 4, check 10); `scopes` lists
+# what each route allows, and a caller-supplied scope must equal the derived one.
+version: 2
+
+# v1 pickup: the Monday pickup board (pickup-v1-monday.md). v2 (parked): Postgres + /agent/v1.
+# monday_user_env names the Railway variable holding each principal's Monday user id (v1 identity).
+# The loader refuses to start if two principals resolve to the same Monday user.
+pickup: monday_board
 
 gates:
-  # Off until pilot P1 (hamilton-contract.md) passes and Brian approves enabling it.
+  # Off until pilot P1 (hamilton-contract.md section 8) passes on the pickup board
+  # and Brian approves enabling it.
   pilot_hamilton_write: false
   # Permanently false: the loader refuses to start if this is anything else.
-  # It gates R12 only, the pilot P1 denial probe (hamilton-contract.md §7).
+  # It gates R12 only, the pilot P1 denial probe.
   pilot_denied_probe: false
 
 principals:
-  hamilton: {kind: agent, adapter: pull}
-  becket: {kind: agent, adapter: doorbell_email, address: becket@muse.ai}
-  emma: {kind: agent, adapter: doorbell_email, address_env: EMMA_MAIL_ADDRESS}
-  devin: {kind: agent, adapter: pull}
+  # Woken by an authenticated Gmail signal; acknowledges on his Admin OS status item.
+  hamilton: {kind: agent, adapter: gmail_signal, address_env: HAMILTON_SIGNAL_ADDRESS, monday_user_env: AGENT_MONDAY_USER_HAMILTON, escalates_to: brian}
+  becket: {kind: agent, adapter: doorbell_email, address: becket@muse.ai, monday_user_env: AGENT_MONDAY_USER_BECKET, escalates_to: brian}
+  emma: {kind: agent, adapter: doorbell_email, address_env: EMMA_MAIL_ADDRESS, monday_user_env: AGENT_MONDAY_USER_EMMA, escalates_to: sherry}
+  devin: {kind: agent, adapter: pull, monday_user_env: AGENT_MONDAY_USER_DEVIN, escalates_to: brian}
+  # Independent synthetic recipient for the pilots. Token held by Verifier Bot only.
+  pilot_witness: {kind: agent, adapter: pull, monday_user_env: AGENT_MONDAY_USER_PILOT_WITNESS, escalates_to: brian}
   "system:monday": {kind: system, adapter: monday_graphql}
-  "system:pilot": {kind: system, adapter: sink}
+  # Callable worker for time-critical orchestration when Hamilton misses his ACK deadline.
+  "system:orchestrator_worker": {kind: system, adapter: none}
+  # v2 only: Monday status-line bridge for Hamilton. Ids and status only. No routes, no token.
+  "system:hamilton_status": {kind: system, adapter: none}
   # Synthetic denial target for pilot P1. No outbound adapter; reachable only by R12.
   "system:pilot_denied": {kind: system, adapter: none}
 
@@ -36,7 +50,7 @@ scopes:
     classifications: [synthetic]
 
 routes:
-  # Hamilton <-> Becket: family coordination; Hamilton's side is pilot-gated.
+  # Hamilton <-> Becket: family coordination; Hamilton's side is gated.
   - id: R01
     from: hamilton
     to: becket
@@ -49,7 +63,7 @@ routes:
     message_types: [request, handoff, reply, ack, notice, cancel]
     scopes: [family.coordination, family.handoff]
 
-  # Hamilton <-> Emma: family coordination; Hamilton's side is pilot-gated.
+  # Hamilton <-> Emma: family coordination; Hamilton's side is gated.
   - id: R03
     from: hamilton
     to: emma
@@ -100,11 +114,11 @@ routes:
     message_types: [notice, reply]
     scopes: [monday.todo]
 
-  # Pilot sink for verifying Hamilton's unattended write path.
+  # Pilot P1: Hamilton writes to an independent synthetic recipient that fetches and acks.
   - id: R11
     from: hamilton
-    to: "system:pilot"
-    message_types: [notice]
+    to: pilot_witness
+    message_types: [request, notice, cancel]
     scopes: [pilot.synthetic]
 
   # Pilot P1 denial probe: always refused with route_gated. Nothing is ever delivered.
@@ -114,3 +128,27 @@ routes:
     message_types: [notice]
     scopes: [pilot.synthetic]
     gate: pilot_denied_probe
+
+  # Pilots P0 and P1: the witness signals Hamilton (P0) and answers his request (P1).
+  - id: R13
+    from: pilot_witness
+    to: hamilton
+    message_types: [notice, ack, reply]
+    scopes: [pilot.synthetic]
+
+  # Orchestrator worker: tells the sender Hamilton missed a time-critical ACK deadline.
+  - id: R14
+    from: "system:orchestrator_worker"
+    to: becket
+    message_types: [notice]
+    scopes: [family.coordination, family.handoff]
+  - id: R15
+    from: "system:orchestrator_worker"
+    to: emma
+    message_types: [notice]
+    scopes: [family.coordination, family.handoff]
+  - id: R16
+    from: "system:orchestrator_worker"
+    to: pilot_witness
+    message_types: [notice]
+    scopes: [pilot.synthetic]

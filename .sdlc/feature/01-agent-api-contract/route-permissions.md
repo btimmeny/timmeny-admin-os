@@ -74,8 +74,7 @@ These have no route row. They are listed so tests pin them down and so a future 
 
 | From → To | Why denied |
 |---|---|
-| becket → devin, emma → devin | Engineering requests come through Hamilton; MetaMuse agents carry household context |
-| devin → becket, devin → emma | Devin has no family role |
+| becket ↔ devin, emma ↔ devin in any scope but `engineering.coordination` (R17–R20, gate `devin_metamuse`) | Devin has no family role; MetaMuse agents carry household context, which never goes to Devin |
 | devin → hamilton `request` | Devin answers engineering requests; it does not task Hamilton |
 | becket → system:monday, emma → system:monday | Becket already reaches Monday through its own polling integration; adding a second write path needs its own design |
 | any → pilot_witness except hamilton (R11) and the worker (R16); pilot_witness → anyone but hamilton | The witness exists only for the pilots |

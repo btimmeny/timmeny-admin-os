@@ -161,6 +161,7 @@ For checks 10 and 12 a message with `reply_ref` or `event_id` needs its parent o
 | Any message on R07/R08 | `engineering.request` |
 | Any message on R09/R10 | `monday.todo` |
 | Any message on R11–R13, R16 | `pilot.synthetic` |
+| Any message on R17–R20 | `engineering.coordination` |
 
 **Server-derived security fields.** `scope` (check 10), `data_classification` for every message after the first in an event (check 12), `hop_count` (check 23), `orchestrator`, `request_id`, `event_id`, `state` and every timestamp are set by the hub. The only security-relevant value a caller supplies is the opening message's `data_classification`, which the hub cannot infer from free text; it is bounded by the scope (check 12), by the synthetic marker (check 12a), and fixed for the life of the event.
 

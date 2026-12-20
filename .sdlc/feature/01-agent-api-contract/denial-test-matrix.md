@@ -46,8 +46,8 @@ Every row is an automated pytest case. All records are synthetic.
 |---|---|---|---|
 | RO-01 | Unauthorized sender (spoof) | `H1` with `sender: becket` sent with `TOK_DEVIN` | `403 sender_mismatch`; nothing written |
 | RO-02 | Unauthorized sender (system) | `sender: system:monday` with `TOK_HAMILTON` | `403 sender_mismatch` |
-| RO-03 | Disallowed route | `TOK_BECKET`, becket → devin `request`, `engineering.request` | `403 route_denied` |
-| RO-04 | Disallowed route | `TOK_DEVIN`, devin → emma `notice`, `family.coordination` | `403 route_denied` |
+| RO-03 | Wrong scope on a MetaMuse–Devin route | `TOK_BECKET`, becket → devin `request`, `engineering.request` | `422 scope_mismatch` (R18 derives `engineering.coordination`) |
+| RO-04 | Devin claims a family scope | `TOK_DEVIN`, devin → emma `notice`, `family.coordination` | `422 scope_mismatch` (R19 derives `engineering.coordination`; Devin never gets a family scope) |
 | RO-05 | Disallowed type on allowed pair | `TOK_DEVIN`, devin → hamilton `request` | `403 route_denied` |
 | RO-06 | Disallowed route to Monday | `TOK_BECKET`, becket → system:monday `monday.create_item` | `403 route_denied` |
 | RO-07 | Self message | `TOK_EMMA`, emma → emma `notice` | `403 route_denied` |

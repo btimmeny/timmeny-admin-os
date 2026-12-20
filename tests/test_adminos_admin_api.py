@@ -11,7 +11,7 @@ from adminos.db import engine as engine_module
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 API_KEY = "test-api-key"
-HEAD_REVISION = "0014_guided_review"
+HEAD_REVISION = "0015_agent_hub"
 
 
 @pytest.fixture

@@ -1,0 +1,116 @@
+# Agent route-permission table. Ships as config/agent-routes.yaml.
+# Deny by default: anything not listed under `routes` is refused with route_denied.
+# Changing this file is an architecture change and needs Brian's approval on the PR.
+version: 1
+
+gates:
+  # Off until pilot P1 (hamilton-contract.md) passes and Brian approves enabling it.
+  pilot_hamilton_write: false
+  # Permanently false: the loader refuses to start if this is anything else.
+  # It gates R12 only, the pilot P1 denial probe (hamilton-contract.md §7).
+  pilot_denied_probe: false
+
+principals:
+  hamilton: {kind: agent, adapter: pull}
+  becket: {kind: agent, adapter: doorbell_email, address: becket@muse.ai}
+  emma: {kind: agent, adapter: doorbell_email, address_env: EMMA_MAIL_ADDRESS}
+  devin: {kind: agent, adapter: pull}
+  "system:monday": {kind: system, adapter: monday_graphql}
+  "system:pilot": {kind: system, adapter: sink}
+  # Synthetic denial target for pilot P1. No outbound adapter; reachable only by R12.
+  "system:pilot_denied": {kind: system, adapter: none}
+
+scopes:
+  family.coordination:
+    orchestrator: hamilton
+    classifications: [household, synthetic]
+  family.handoff:
+    orchestrator: hamilton
+    classifications: [household, synthetic]
+  engineering.request:
+    classifications: [engineering, synthetic]
+  monday.todo:
+    classifications: [household, synthetic]
+    boards: [todo]
+  pilot.synthetic:
+    classifications: [synthetic]
+
+routes:
+  # Hamilton <-> Becket: family coordination; Hamilton's side is pilot-gated.
+  - id: R01
+    from: hamilton
+    to: becket
+    message_types: [request, handoff, reply, ack, notice, cancel]
+    scopes: [family.coordination, family.handoff]
+    gate: pilot_hamilton_write
+  - id: R02
+    from: becket
+    to: hamilton
+    message_types: [request, handoff, reply, ack, notice, cancel]
+    scopes: [family.coordination, family.handoff]
+
+  # Hamilton <-> Emma: family coordination; Hamilton's side is pilot-gated.
+  - id: R03
+    from: hamilton
+    to: emma
+    message_types: [request, handoff, reply, ack, notice, cancel]
+    scopes: [family.coordination, family.handoff]
+    gate: pilot_hamilton_write
+  - id: R04
+    from: emma
+    to: hamilton
+    message_types: [request, handoff, reply, ack, notice, cancel]
+    scopes: [family.coordination, family.handoff]
+
+  # Becket <-> Emma: family handoffs. Hamilton is copied on every message by scope.
+  - id: R05
+    from: becket
+    to: emma
+    message_types: [request, handoff, reply, ack, notice, cancel]
+    scopes: [family.coordination, family.handoff]
+  - id: R06
+    from: emma
+    to: becket
+    message_types: [request, handoff, reply, ack, notice, cancel]
+    scopes: [family.coordination, family.handoff]
+
+  # Hamilton <-> Devin: engineering only, never household data.
+  - id: R07
+    from: hamilton
+    to: devin
+    message_types: [request, reply, ack, notice, cancel]
+    scopes: [engineering.request]
+    gate: pilot_hamilton_write
+  - id: R08
+    from: devin
+    to: hamilton
+    message_types: [reply, ack, notice]
+    scopes: [engineering.request]
+
+  # Hamilton -> Monday writes, executed by Admin OS; Monday -> Hamilton notices and results.
+  - id: R09
+    from: hamilton
+    to: "system:monday"
+    message_types: [request]
+    scopes: [monday.todo]
+    gate: pilot_hamilton_write
+  - id: R10
+    from: "system:monday"
+    to: hamilton
+    message_types: [notice, reply]
+    scopes: [monday.todo]
+
+  # Pilot sink for verifying Hamilton's unattended write path.
+  - id: R11
+    from: hamilton
+    to: "system:pilot"
+    message_types: [notice]
+    scopes: [pilot.synthetic]
+
+  # Pilot P1 denial probe: always refused with route_gated. Nothing is ever delivered.
+  - id: R12
+    from: hamilton
+    to: "system:pilot_denied"
+    message_types: [notice]
+    scopes: [pilot.synthetic]
+    gate: pilot_denied_probe

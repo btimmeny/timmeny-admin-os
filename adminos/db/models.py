@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -995,3 +996,168 @@ class GuidedReviewEvent(Base):
     actor: Mapped[str] = mapped_column(String(SHORT_TEXT_LENGTH), nullable=False)
     detail: Mapped[JsonDocument | None] = mapped_column(JSON_TYPE)
     created_at: Mapped[datetime] = created_at_column()
+
+
+class AgentPrincipal(Base):
+    """An identity on the agent hub, upserted from config/agent-routes.yaml."""
+
+    __tablename__ = "agent_principals"
+
+    agent_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(SHORT_TEXT_LENGTH), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = created_at_column()
+
+
+class AgentToken(Base):
+    """A bearer token for one principal. Only the SHA-256 of the token is stored."""
+
+    __tablename__ = "agent_tokens"
+
+    id: Mapped[str] = id_column()
+    agent_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("agent_principals.agent_id"), nullable=False
+    )
+    token_sha256: Mapped[str] = mapped_column(String(DIGEST_LENGTH), nullable=False, unique=True)
+    label: Mapped[str | None] = mapped_column(String(SHORT_TEXT_LENGTH))
+    read_only: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    created_at: Mapped[datetime] = created_at_column()
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AgentEvent(Base):
+    """One coordination thread on the hub; every message belongs to one."""
+
+    __tablename__ = "agent_events"
+
+    event_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    orchestrator_agent_id: Mapped[str | None] = mapped_column(String(64))
+    opened_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    message_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    opened_at: Mapped[datetime] = created_at_column()
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AgentMessage(Base):
+    """A message submitted to the hub. Persisted before it is acknowledged."""
+
+    __tablename__ = "agent_messages"
+    __table_args__ = (
+        UniqueConstraint("sender", "dedupe_key", name="uq_agent_messages_sender_dedupe"),
+        Index("ix_agent_messages_recipient_state", "recipient", "state"),
+        Index("ix_agent_messages_event_created", "event_id", "created_at"),
+        Index("ix_agent_messages_state_expires", "state", "expires_at"),
+        Index("ix_agent_messages_sender_created", "sender", "created_at"),
+    )
+
+    request_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("agent_events.event_id"), nullable=False
+    )
+    reply_ref: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("agent_messages.request_id")
+    )
+    sender: Mapped[str] = mapped_column(String(64), nullable=False)
+    recipient: Mapped[str] = mapped_column(String(64), nullable=False)
+    message_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    data_classification: Mapped[str] = mapped_column(String(16), nullable=False)
+    payload: Mapped[JsonDocument] = mapped_column(JSON_TYPE, nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(String(DIGEST_LENGTH), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    hop_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = created_at_column()
+    updated_at: Mapped[datetime] = updated_at_column()
+    payload_redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AgentDelivery(Base):
+    """One recipient's copy of a message: the primary delivery or Hamilton's orchestrator copy."""
+
+    __tablename__ = "agent_deliveries"
+    __table_args__ = (
+        UniqueConstraint(
+            "request_id", "agent_id", "role", name="uq_agent_deliveries_request_agent_role"
+        ),
+        Index("ix_agent_deliveries_due", "state", "next_attempt_at"),
+        Index("ix_agent_deliveries_agent_state", "agent_id", "state"),
+    )
+
+    id: Mapped[str] = id_column()
+    request_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("agent_messages.request_id"), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    adapter: Mapped[str] = mapped_column(String(32), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_code: Mapped[str | None] = mapped_column(String(64))
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pickup_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pickup_missed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_at_column()
+    updated_at: Mapped[datetime] = updated_at_column()
+
+
+class AgentMessageTransition(Base):
+    """Append-only audit of every message state change."""
+
+    __tablename__ = "agent_message_transitions"
+    __table_args__ = (Index("ix_agent_transitions_request", "request_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    request_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("agent_messages.request_id"), nullable=False
+    )
+    from_state: Mapped[str | None] = mapped_column(String(16))
+    to_state: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor: Mapped[str] = mapped_column(String(64), nullable=False)
+    cause_request_id: Mapped[str | None] = mapped_column(String(32))
+    reason: Mapped[str | None] = mapped_column(String(SHORT_TEXT_LENGTH))
+    at: Mapped[datetime] = created_at_column()
+
+
+class AgentDenial(Base):
+    """A refused submission. The payload is never stored."""
+
+    __tablename__ = "agent_denials"
+    __table_args__ = (Index("ix_agent_denials_at", "at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    principal: Mapped[str | None] = mapped_column(String(64))
+    claimed_sender: Mapped[str | None] = mapped_column(String(64))
+    recipient: Mapped[str | None] = mapped_column(String(64))
+    message_type: Mapped[str | None] = mapped_column(String(16))
+    reason_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    http_status: Mapped[int] = mapped_column(Integer, nullable=False)
+    dedupe_key: Mapped[str | None] = mapped_column(String(128))
+    reply_ref: Mapped[str | None] = mapped_column(String(64))
+    at: Mapped[datetime] = created_at_column()
+
+
+class MondayWebhookReceipt(Base):
+    """One Monday webhook call. Only the body's hash is kept, never the body."""
+
+    __tablename__ = "monday_webhook_receipts"
+    __table_args__ = (Index("ix_monday_webhook_receipts_item", "item_id", "received_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    received_at: Mapped[datetime] = created_at_column()
+    board_id: Mapped[str | None] = mapped_column(String(32))
+    item_id: Mapped[str | None] = mapped_column(String(32))
+    event_type: Mapped[str | None] = mapped_column(String(64))
+    body_sha256: Mapped[str] = mapped_column(String(DIGEST_LENGTH), nullable=False, unique=True)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    request_id: Mapped[str | None] = mapped_column(String(64))

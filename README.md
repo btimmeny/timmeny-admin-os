@@ -441,6 +441,25 @@ Response:
 
 If one update fails, the service keeps processing the rest and reports the per-item error in `results`.
 
+## Agent hub (`/agent/v1`)
+
+The one place Hamilton, Becket, Emma and Devin exchange messages; no agent talks to another directly. Off unless `AGENT_HUB_ENABLED=true` (every route answers `503 hub_disabled`), and it needs `DATABASE_URL`. Contract: `.sdlc/feature/01-agent-api-contract/`.
+
+- **Auth.** Each agent holds its own bearer token (`python scripts/mint_agent_token.py <agent>`; only the SHA-256 is stored). `TIMMENY_OS_API_KEY` is not accepted here, and agent tokens are not accepted anywhere else. A token minted `--read-only` can read but gets `403 token_read_only` on submit.
+- **Routes.** `config/agent-routes.yaml` is deny-by-default. A `family.*` message Hamilton is not party to gets an `orchestrator_copy` to Hamilton in the same transaction. Hamilton's writes to Becket, Emma and `system:monday` stay behind the `pilot_hamilton_write` gate (off). R12 to `system:pilot_denied` is pilot P1's denial probe: its gate `pilot_denied_probe` can never be turned on, and the principal has no adapter.
+- **Delivery.** Hamilton and Devin pull. Becket and Emma get a doorbell email (request id only, from the `AGENT_MAIL_*` account, `AGENT_MAIL_ENABLED`) and fetch over HTTPS.
+
+| Method and path | Purpose |
+|---|---|
+| `POST /agent/v1/messages` | Submit an envelope; `202` receipt, `200` on an identical replay |
+| `GET /agent/v1/inbox` | Messages waiting for the caller, plus delivery alerts on what it sent |
+| `GET /agent/v1/messages/{request_id}` | Fetch one message; the recipient's fetch marks it `delivered` |
+| `GET /agent/v1/events/{event_id}` | An event's timeline, for its participants |
+| `POST /agent/v1/dispatch` | Retries, expiry, missed-pickup alerts and redaction; `X-Dispatch-Key` |
+| `POST /webhooks/monday/{path_token}` | Monday To Do List board webhooks, re-read and routed to Hamilton |
+
+Railway cron, every 5 minutes: `curl -fsS -X POST -H "X-Dispatch-Key: $AGENT_DISPATCH_KEY" https://<railway-host>/agent/v1/dispatch`.
+
 ## The session and the playbook
 
 A session is the whole of an admin interaction; the playbook is the order it runs in. "Good morning" opens a session, which loads the playbook in force, holds that exact revision for its whole life, reads the mailbox afresh, and states what will be worked through before working any of it. The email review is one activity of several. See [ADR-0023](docs/adr/ADR-0023-a-session-runs-a-playbook.md).

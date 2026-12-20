@@ -29,4 +29,4 @@ This folder holds the living system architecture and the per-feature architectur
 
 | # | Feature | Status |
 |---|---|---|
-| 01 | [Agent API contract](./feature/01-agent-api-contract/agent-api-contract.md) | Specified, ready to build |
+| 01 | [Agent API contract](./feature/01-agent-api-contract/agent-api-contract.md) | Specified (revised after Hamilton and Becket review), ready to build |

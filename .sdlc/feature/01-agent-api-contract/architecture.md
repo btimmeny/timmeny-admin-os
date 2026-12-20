@@ -20,7 +20,7 @@ New code follows the existing split: routers in `adminos/api/`, rules in `admino
 | `adminos/domain/hamilton_signals.py` | Signal ids and nonces, `ACK` parsing and recording (§3.1) |
 | `adminos/workers/orchestrator.py` | `orchestrator_fallback(delivery_id)` run as `system:orchestrator_worker` (§3.3) |
 | `adminos/adapters/outbound/__init__.py` | `OutboundAdapter` protocol and registry |
-| `adminos/adapters/outbound/pull.py`, `doorbell_email.py`, `gmail_signal.py`, `monday_graphql.py`, `monday_status.py` | Adapters ([outbound-adapters.md](./outbound-adapters.md)) |
+| `adminos/adapters/outbound/pull.py`, `devin_wake.py`, `doorbell_email.py`, `gmail_signal.py`, `monday_graphql.py`, `monday_status.py` | Adapters ([outbound-adapters.md](./outbound-adapters.md)) |
 | `adminos/adapters/outbound/alerts.py` | Dead-letter and fallback alerts to `AGENT_ALERT_ADDRESS` |
 | `adminos/config.py` | New getters for the variables listed in the system architecture §6 |
 | `config/agent-routes.yaml` | Route table ([agent-routes.yaml](./agent-routes.yaml)) |
@@ -103,7 +103,7 @@ The receipt echoes the server-derived `scope`, `data_classification` and `hop_co
 
 Hamilton has no HTTPS transport in v1 ([hamilton-contract.md §1](./hamilton-contract.md#1-connection-paths)); his adapter is `gmail_signal`.
 
-- **Send.** For each Hamilton delivery (primary or `orchestrator_copy`), insert a `hamilton_signals` row (new `signal_id`, random 10-character nonce stored as SHA-256, `ack_by`, `time_critical`) in the same transaction as the delivery, then send the fixed template of [hamilton-contract.md §3](./hamilton-contract.md#3-the-signal-adapter-gmail_signal) with `DoorbellMailer` (same account, `gmail.send`) to `HAMILTON_SIGNAL_ADDRESS`. No payload field is passed to the adapter.
+- **Send.** For each Hamilton delivery (primary or `orchestrator_copy`), insert a `hamilton_signals` row (new `signal_id`, random 10-character nonce stored as SHA-256, `ack_by`, `time_critical`) in the same transaction as the delivery, then send the fixed template of [hamilton-contract.md §3](./hamilton-contract.md#3-the-signal-adapter-gmail_signal) with `DoorbellMailer` (Brian's Gmail, `gmail.send`-only token) to `HAMILTON_SIGNAL_ADDRESS`. No payload field is passed to the adapter.
 - **Acknowledge.** An `ACK sig_… <nonce> <RFC 3339>` update on `HAMILTON_STATUS_MONDAY_ITEM_ID`, learned from the Monday webhook or read by the sweep, is re-read over GraphQL and recorded in `hamilton_signal_acks`. `accepted` sets the delivery `acked`; every other outcome raises an alert.
 - **Switch.** `HAMILTON_SIGNAL_ENABLED` (default `false`): when off, the adapter returns `RETRY` with `signal_disabled` like `mail_disabled`.
 
@@ -229,7 +229,7 @@ These become `docs/adr/ADR-0031` once Brian accepts them.
 
 1. **Admin OS is the hub.** Agents never message each other directly; every message is an Admin OS record.
 2. **Hamilton is the orchestrator of every `family.*` event, enforced by the hub.** Orchestrator copies are created in the same transaction as the message; the sender cannot opt out.
-3. **Email is a doorbell.** Agents are woken by an email carrying only ids (`request_id`, and in v1 the pickup item id), sent from a dedicated Gmail account with `gmail.send`; content and replies move on the pickup board (v1) or over HTTPS with per-agent tokens (v2).
+3. **Email is a doorbell.** Agents are woken by an email carrying only ids (`request_id`, and in v1 the pickup item id), sent from Brian's own Gmail with a `gmail.send`-only token (a knock from any other address does not wake Hamilton, Becket or Emma), in a wake-only `[Admin OS] knock` format that is never an instruction from Brian; content and replies move on the pickup board (v1) or over HTTPS with per-agent tokens (v2).
 4. **Deny by default.** Routes, message types, scopes and data classifications are an allow-list in configuration, changed only by reviewed PR.
 5. **Identity is the authenticated account; security fields are the server's.** The `sender` field is checked against the item's Monday user (v1) or the bearer token (v2); `scope`, inherited `data_classification` and `hop_count` are derived by the hub.
 6. **Hamilton's writes are gated** until pilot P1 proves them (v1: items on the pickup board) with an independent recipient.
@@ -239,12 +239,16 @@ These become `docs/adr/ADR-0031` once Brian accepts them.
 10. **The pilot denial probe cannot reach a person.** P1 proves `route_gated` against `system:pilot_denied` (adapter `none`, gate permanently false) with mail disabled, never against a real agent.
 11. **Fetched is not received.** A delivery is complete only when acknowledged; unacked deliveries stay visible and are redelivered once, for every recipient including Hamilton's copies.
 12. **Authenticated is not authorized.** Recipients treat payloads as untrusted data; `on_behalf_of: brian` is Hamilton-only hearsay.
-13. **v1 pickup is a Monday board; v2 is Postgres and the REST API (parked).** Brian's decision of 19 December. Every agent, including Hamilton, can already read and write Monday, so the board gives everyone a working read and write path on day one, while the hub on Railway keeps validation, door-knocks and the ledger. v2 swaps only the pickup adapter.
+13. **v1 pickup is Monday; v2 is Postgres and the REST API (parked).** Brian's decision of 19 December. Every agent, including Hamilton, can already read and write Monday, so the board gives everyone a working read and write path on day one, while the hub on Railway keeps validation, door-knocks and the ledger. v2 swaps only the pickup adapter.
+14. **Two pickup boards, isolated by membership.** `Agent Pickup: Household` and `Agent Pickup: Engineering`; Devin and `pilot_witness` are members of Engineering only, each scope names its board, and household data never goes on Engineering, so Monday itself blocks Devin from household items even under a bug or prompt injection.
+15. **Wake-ups are pushed.** Monday webhook → Railway → inline Devin API wake, Gmail knock or Hamilton signal in the same request that accepts the item; sweeps and scheduled checks are safety nets only. An optional Hamilton API worker on the OpenAI API is Brian's call after P0 (Q11).
 
 ### Alternatives considered
 
 | Alternative | Why not |
 |---|---|
+| Knocks from a dedicated Admin OS Gmail account | Brian confirmed a knock from any address other than his own Gmail does not wake Hamilton, Becket or Emma |
+| One pickup board for everything | Devin would need membership of the board that holds household items; two boards let Monday itself enforce the isolation |
 | Agents email each other directly | No authentication, no audit, no way to guarantee Hamilton's copy, and payloads would sit in mailboxes |
 | Hamilton relays every family message | Puts an unverified write path on the critical path and adds a hop to every handoff; the hub copy gives Hamilton the same visibility without the dependency |
 | Payload in the doorbell email | Puts household content in two mailboxes and in transit outside Admin OS's control |
@@ -255,7 +259,7 @@ These become `docs/adr/ADR-0031` once Brian accepts them.
 | Hamilton on the existing `/mcp` or admin Action | Authenticated by `TIMMENY_OS_API_KEY`, so no per-agent identity, and it would open the admin tools to Hamilton |
 | A bridge that reads as `hamilton` | Its reads would mark Hamilton's copies as seen when Hamilton saw nothing; bridges are their own principals |
 | Message bodies on Hamilton's Monday item | Copies household content into Monday; the status line carries ids and status only |
-| Hamilton's `ACK` by email reply | The Admin OS mail account would have to read mail; it is `gmail.send` only |
+| Hamilton's `ACK` by email reply | The knock sender would have to read Brian's mail; it is `gmail.send` only |
 | v1 on the REST API straight away | Hamilton has no HTTPS transport, so he would have no write path; Brian chose the Monday pickup for v1 and parked the API for v2 |
 | v1 pickup on Hamilton's status item, ids only | Recipients would still need the API to read bodies; superseded by the full-envelope pickup board |
 | Moving a fetched-but-unacked message back to `accepted` | Rewrites history; keeping it in the inbox and redelivering once gives the same safety with an append-only log |

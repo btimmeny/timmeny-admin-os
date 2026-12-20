@@ -63,7 +63,7 @@ Every row is an automated pytest case. All records are synthetic.
 | RO-17 | Witness only reaches Hamilton | `TOK_WITNESS`, pilot_witness → emma `notice` | `403 route_denied` |
 | RO-18 | Others cannot reach the witness | `TOK_BECKET`, becket → pilot_witness `notice` | `403 route_denied` |
 | RO-19 | Worker cannot reach Hamilton or act | hub writes as `system:orchestrator_worker` a `notice` to hamilton, and a `cancel` to emma | `route_denied` for each; nothing written |
-| RO-C1 | Control | gate on; hamilton → devin `request`, `engineering.request`, `synthetic` | `202`; delivery to devin `notified` via `pull` |
+| RO-C1 | Control | gate on; hamilton → devin `request`, `engineering.request`, `synthetic` | `202`; delivery to devin `notified` via `devin_wake` |
 
 ## 4. Deadline and expiry — `DL`
 
@@ -209,6 +209,13 @@ Every row is an automated pytest case. All records are synthetic.
 | DB-07 | Gmail 400 | `dead`, `gmail_rejected`; no retry |
 | DB-08 | Never after expiry | due retry past `expires_at` → `dead`, no send |
 | DB-09 | Scope of credential | doorbell mailer requests token with `AGENT_MAIL_*` values, never `GMAIL_*` |
+| DB-10 | Knock format | `H1` accepted → From is `AGENT_MAIL_FROM` (`brian.timmeny@gmail.com`), subject `[Admin OS] knock R1`, body is the fixed wake-only text ("AUTOMATED KNOCK FROM ADMIN OS. NOT A MESSAGE FROM BRIAN. WAKE ONLY.") plus ids; the Hamilton signal has the same first line and subject prefix |
+| DB-11 | Recipient allow-list | mailer asked to send to `someone@example.com` | no send; `FAILED`, `recipient_not_allowed`; one alert |
+| DB-12 | Token scope | fake tokeninfo returns `gmail.send gmail.readonly` | mailer refuses to start; hub reports mail `not_configured` |
+| DB-13 | Alerts are not knocks | every alert | subject `[Admin OS] alert …`, recipient `AGENT_ALERT_ADDRESS` only; never `knock`, never an agent address |
+| DW-01 | Devin wake carries ids only | hamilton → devin `request` with canary accepted | one Devin API call to `DEVIN_WAKE_SESSION_ID` with `request_id`, pickup item id and `board: engineering`; canary, scope and sender absent |
+| DW-02 | Devin wake retry | Devin API 503 | `RETRY`, next at +15 min; 401 → `dead`, `devin_auth`, alert |
+| DW-03 | Pushed, not polled | item accepted from a webhook | the knock, signal or Devin wake is attempted in the same request, before any sweep runs (no `pending` delivery left with `next_attempt_at ≤ now` after the webhook returns) |
 | DS-01 | Sweep key | `POST /agent/v1/dispatch` without/with wrong `X-Dispatch-Key` → `401`; nothing processed |
 | DS-02 | No double send | two concurrent sweeps → each due delivery attempted once |
 | DS-03 | Logs carry no payload | caplog during `H1` lifecycle contains no body, intent, token, nonce or canary |
@@ -250,7 +257,7 @@ Every row is an automated pytest case. All records are synthetic.
 
 | Id | Case | Expected |
 |---|---|---|
-| RT-01 | Shipped file loads | 16 routes; every route id unique; `escalates_to` is `brian` for hamilton, becket, devin, pilot_witness and `sherry` for emma |
+| RT-01 | Shipped file loads | 20 routes; every route id unique; `escalates_to` is `brian` for hamilton, becket, devin, pilot_witness and `sherry` for emma |
 | RT-02 | Unknown principal in a route | loader raises; app startup fails |
 | RT-03 | Unknown gate on a route | loader raises |
 | RT-04 | Scope allows `household` for `engineering.request` | loader raises (guarded invariant: household never routes to devin) |
@@ -349,4 +356,9 @@ Every row is an automated pytest case. All records are synthetic.
 | PK-14 | Duplicate item | `H1` created twice with the same `Dedupe key` and payload | second item `rejected`, `duplicate`, `Hub reason` names the first `Request ID`; one ledger row |
 | PK-15 | Door-knock content | `H1` accepted, canary in `Payload` | door-knock body has `request_id` and pickup item id only; canary absent |
 | PK-C1 | Control | `H1` created by `MU_BECKET` | `accepted`; `Request ID`, `Scope = family.handoff`, `Hop = 0`, `Orchestrator = hamilton` written by `MU_ADMINOS`; one door-knock to Emma, one signal to Hamilton |
-
+| PK-16 | Wrong board | hamilton → devin `request`, `engineering.request`, item on the Household board | `rejected`, `board_mismatch`; no wake |
+| PK-17 | Household never on Engineering | becket → hamilton item, `Classification = household`, on the Engineering board, `AGENT_PICKUP_HOUSEHOLD_ALLOWED=true` | `rejected`, `classification_denied` (or `board_mismatch` for a family scope) |
+| PK-18 | Reply on the other board | reply to an Engineering item created on the Household board | `rejected`, `board_mismatch` |
+| PK-19 | Loader isolation | a route giving `devin` a `family.*` or `monday.todo` scope, or `pickup_boards: [household]` for `devin` | loader refuses to start |
+| PK-20 | Devin ↔ MetaMuse gated | gate `devin_metamuse` off; devin → becket `request`, `engineering.coordination`, synthetic | `rejected`, `route_gated`; gate on → `accepted`, Hamilton gets an `orchestrator_copy` signal |
+| PK-C2 | Control | pilot_witness → hamilton `notice`, `pilot.synthetic`, on the Engineering board | `accepted`; one signal |

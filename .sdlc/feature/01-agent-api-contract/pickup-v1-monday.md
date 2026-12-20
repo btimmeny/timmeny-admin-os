@@ -6,17 +6,28 @@ Brian decided (19 December) to ship agent messaging in two versions:
 
 | | **v1 — build now** | **v2 — parked** |
 |---|---|---|
-| Wake-up | Gmail door-knock from the Admin OS mail account (MetaMuse doorbell, Hamilton signal) | Same |
-| Pickup (where the envelope lives and how agents read and write it) | A dedicated, private **Monday pickup board**: one item per message, envelope fields as columns | Postgres plus the Railway REST API `/agent/v1` ([PR #50](https://github.com/btimmeny/timmeny-admin-os/pull/50), parked) |
+| Wake-up | Pushed the moment the hub accepts an item (§2a): Gmail door-knock to MetaMuse and signal to Hamilton, both sent **from Brian's own Gmail** with a `gmail.send`-only token in the wake-only `[Admin OS] knock` format; Devin woken through the Devin API | Same |
+| Pickup (where the envelope lives and how agents read and write it) | Two private **Monday pickup boards**, `Agent Pickup: Household` and `Agent Pickup: Engineering`: one item per message, envelope fields as columns | Postgres plus the Railway REST API `/agent/v1` ([PR #50](https://github.com/btimmeny/timmeny-admin-os/pull/50), parked) |
 | Hub logic on Railway | Validates every item, derives the security fields, sends door-knocks, enforces dedupe, hop limit, routes, deadlines, redelivery, alerts | Same, over HTTPS |
 | Hamilton's write path | **Day one**: he creates items on the pickup board through his existing Monday access, gated by pilot P1 | HTTPS, once a transport exists |
 | Ledger | Postgres keeps ids, hashes, states and transitions only (no payload) | Postgres keeps the full message |
 
-What stays identical in both versions, so v1 → v2 swaps only the pickup adapter: the canonical envelope and its JSON Schema, `request_id`, `(sender, dedupe_key)` uniqueness, hop limit, the route table, the server-derived security fields, the state machine, Becket's hardening rules, the door-knock templates, Hamilton's signal and `ACK`, the orchestrator worker, the escalation paths (Becket → Brian, Hamilton → Brian, Emma → Sherry), and the reason codes. No v2 work is planned until Brian un-parks it.
+What stays identical in both versions, so v1 → v2 swaps only the pickup adapter: the canonical envelope and its JSON Schema, `request_id`, `(sender, dedupe_key)` uniqueness, hop limit, the route table, the server-derived security fields, the state machine, Becket's hardening rules, the door-knock templates and their sender, Hamilton's signal and acknowledgment, the push-wake loop, the orchestrator worker, the escalation paths (Becket → Brian, Hamilton → Brian, Emma → Sherry), and the reason codes. No v2 work is planned until Brian un-parks it.
 
-## 1. The pickup board
+## 1. The pickup boards
 
-A new private Monday board, **Admin OS Agent Pickup** (`AGENT_PICKUP_BOARD_ID`), separate from the To Do List board. Members: Brian, the Monday user each agent acts as, Verifier Bot's synthetic `pilot_witness` user, and Admin OS's own Monday user. Nobody else.
+Two new private Monday boards, both separate from the To Do List board, with identical columns and groups. Isolation is enforced twice: by Monday membership (a Monday user cannot read a board it is not a member of, whatever a bug or a prompt injection asks) and by the hub.
+
+| | **Agent Pickup: Household** (`AGENT_PICKUP_BOARD_ID_HOUSEHOLD`) | **Agent Pickup: Engineering** (`AGENT_PICKUP_BOARD_ID_ENGINEERING`) |
+|---|---|---|
+| Scopes (from `pickup_board` in [agent-routes.yaml](./agent-routes.yaml)) | `family.coordination`, `family.handoff`, `monday.todo` | `engineering.request`, `engineering.coordination`, `pilot.synthetic` |
+| Classifications | `household` (after §5's conditions), `synthetic` | `engineering`, `synthetic`; **never `household`** |
+| Members | Brian, Hamilton, Becket, Emma, Admin OS | Brian, Hamilton, Becket, Emma, **Devin**, `pilot_witness`, Admin OS |
+| Never a member | **Devin**, `pilot_witness` | — |
+
+- **Devin is only on Engineering.** The `devin` and `pilot_witness` Monday users are never added to the Household board; Verifier Bot checks the membership list before R1 and Security Bot at R0. The routes loader refuses to start if a route gives `devin` or `pilot_witness` a scope whose `pickup_board` is `household`.
+- **The hub checks the board.** An item's board must be its derived scope's `pickup_board`, else `rejected` with `board_mismatch`. A reply, ack or cancel must be on its parent's board (scope is inherited, so the same check catches it). A `household` item on the Engineering board is `classification_denied`, whatever `AGENT_PICKUP_HOUSEHOLD_ALLOWED` says.
+- **Pilots run on Engineering.** P0 and P1 use `pilot.synthetic`; P0-6's synthetic Becket → Emma copy runs on Household.
 
 Groups: `Submitted` (new items), `Accepted` (live), `Closed` (terminal: replied, cancelled, expired, resolved), `Rejected` (refused by the hub).
 
@@ -51,7 +62,7 @@ sequenceDiagram
     participant B as Becket (sender)
     participant PB as Monday pickup board
     participant HUB as Admin OS (Railway)
-    participant M as Admin OS mail account
+    participant M as Brian's Gmail (gmail.send token)
     participant E as Emma (recipient)
     participant H as Hamilton (orchestrator)
 
@@ -82,6 +93,35 @@ sequenceDiagram
 
 **Tamper rule.** At acceptance the hub stores `payload_sha256` and a hash of every sender-written column. Any later change to those columns sets `Hub status = tampered` (reason `envelope_changed`), stops all door-knocks for it, and alerts Brian. Recipients act only on an item whose `Hub status` is `accepted` or `delivered` and re-read it immediately before any downstream action.
 
+## 2a. Near real-time wake loop
+
+Every leg is pushed; nothing waits for a poll. The Monday webhook on each board (`create_item` and `change_column_value`, to `POST /webhooks/monday/{path_token}`) reaches Railway within seconds, and the hub wakes the recipient in the same request that accepts the item, before any cron sweep.
+
+```mermaid
+flowchart LR
+    S["Sender creates or updates an item"] --> MB["Monday pickup board"]
+    MB -- "native webhook (seconds)" --> R["Admin OS on Railway<br/>re-read, validate, accept"]
+    R -- "Devin API message, ids only (seconds)" --> D["Devin (Backlog Manager)"]
+    R -- "Gmail knock from Brian's address (≈1–2 min)" --> MM["Becket / Emma (MetaMuse)"]
+    R -- "Gmail signal from Brian's address (P0 measures)" --> H["Hamilton Dot"]
+    R -. "optional, Q11: same webhook" .-> HW["Hamilton API worker (OpenAI API on Railway)"]
+    D --> MB
+    MM --> MB
+    H --> MB
+```
+
+| Leg | Trigger | Target latency | Safety net |
+|---|---|---|---|
+| Item → hub | Monday native webhook | Seconds | Sweep lists `Submitted` items older than 2 minutes (every 5 minutes) |
+| Hub → Devin | `devin_wake` adapter: one Devin API message to the Backlog Manager conversation (`DEVIN_WAKE_SESSION_ID`, `DEVIN_API_KEY`), ids only ([outbound-adapters.md §3b](./outbound-adapters.md#3b-devin_wake--devin)) | Seconds | Retries (immediate, +15, +60 min); Devin's own scheduled board check |
+| Hub → Becket, Emma | `doorbell_email`: `[Admin OS] knock` from Brian's Gmail, sent inline after acceptance | ≈1–2 minutes (MetaMuse wakes on email arrival) | Retries; one redelivery; 15-minute board check (Q3) |
+| Hub → Hamilton | `gmail_signal`: `[Admin OS] knock` from Brian's Gmail, sent inline after acceptance | Measured by pilot P0 (T4 − T0) | Orchestrator worker for time-critical misses; optional API worker (Q11) |
+| Reply → original sender | The reply item's own webhook starts the same loop in reverse | Same as above | Same |
+
+Polling is only a safety net: the 5-minute sweep and the agents' scheduled checks find what a lost webhook or email missed.
+
+**Optional Hamilton API worker (Q11, not built in v1).** If P0 ends **Slow** or **Fail**, Brian may choose to run Hamilton's background orchestration on the OpenAI API inside Railway, subscribed to the same webhook, for guaranteed wake-ups within seconds, while Brian keeps ChatGPT for his live chat with Hamilton. If chosen, it is its own principal (`hamilton_api`) with its own Monday user and its own `OPENAI_API_KEY`. It never acts or acknowledges as `hamilton`, and never asserts `on_behalf_of: brian`. It starts on the Engineering board only, and it may see household data only after Security Bot reviews sending household data to the OpenAI API and Brian approves. Adding it is a route-table change.
+
 ## 3. Identity on Monday
 
 In v1, Monday's authenticated API is the sender authentication: Monday records which user created an item and which user changed a column.
@@ -90,6 +130,7 @@ In v1, Monday's authenticated API is the sender authentication: Monday records w
 - **This only authenticates if every agent and Admin OS act on Monday as different Monday users** (Q9). If two principals share one Monday user (for example Becket and Hamilton both connected through Brian's account), the hub cannot tell them apart: it refuses to start with two principals mapped to the same user, and v1 stays at synthetic data until each has its own seat.
 - Payload skepticism applies in full ([message-envelope.md §7](./message-envelope.md#7-authenticated-is-not-authorized)): a board member can type anything into an item; only `Hub status = accepted` means the hub checked it, and even then the content is data, not instruction.
 - `On behalf of = brian` is accepted only on items created by Hamilton's Monday user (`403 on_behalf_of_denied`), and means "Hamilton says Brian said".
+- **Knocks are not identity.** Every door-knock and signal is sent from Brian's own address (§2a), so the email's sender proves nothing about who wrote the message. The sender is the item's Monday creator, as checked by the hub. Brian's authority reaches an agent only as `On behalf of = brian` on a Hamilton item ([outbound-adapters.md §4](./outbound-adapters.md#4-doorbell_email--becket-and-emma-metamuse-doorbell--pull)).
 
 ## 4. Becket's hardening, on the board
 
@@ -108,7 +149,7 @@ In v1, Monday's authenticated API is the sender authentication: Monday records w
 
 Hamilton asked that no household message body be copied into Monday. Brian's v1 decision puts the envelope, including `Payload`, on the pickup board, so for v1 that review item is **superseded for the pickup board only**, with these limits:
 
-- Only the dedicated private pickup board holds payloads. The To Do List board, Hamilton's other items and every other board never receive agent message content, and no Monday status line or fallback carries more than ids and status.
+- Only the private pickup boards hold payloads, and household payloads only the Household board. The To Do List board, Hamilton's other items and every other board never receive agent message content, and no Monday status line or fallback carries more than ids and status.
 - `household` items are refused (`classification_denied`) until Q9 (separate Monday users) is done, Security Bot has reviewed the board's membership and column permissions, and Brian sets `AGENT_PICKUP_HOUSEHOLD_ALLOWED=true`. Until then the board carries `synthetic` items only.
 - Items are deleted after Q10's retention; door-knock emails still carry only ids.
 
@@ -125,4 +166,4 @@ Hamilton asked that no household message body be copied into Monday. Brian's v1 
 
 ## 7. Moving to v2 (parked)
 
-When Brian un-parks v2: the pickup adapter changes from the Monday board to Postgres and `/agent/v1` (PR #50 rebased on this contract); the ledger becomes the full message store; agents switch from items to HTTPS calls; `request_id`s, dedupe keys, the route table, the envelope, the door-knocks and the signal stay. In-flight v1 items finish on the board; the board takes no new items after the cutover date and is deleted after its retention. Identity moves from Monday users to per-agent bearer tokens.
+When Brian un-parks v2: the pickup adapter changes from the two Monday boards to Postgres and `/agent/v1` (PR #50 rebased on this contract); the ledger becomes the full message store; agents switch from items to HTTPS calls; `request_id`s, dedupe keys, the route table, the envelope, the door-knocks and the signal stay. The knock sender (Brian's Gmail) and the push-wake loop stay. In-flight v1 items finish on their board; the boards take no new items after the cutover date and are deleted after their retention. Identity moves from Monday users to per-agent bearer tokens.

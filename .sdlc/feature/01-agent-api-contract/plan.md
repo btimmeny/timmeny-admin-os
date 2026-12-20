@@ -39,13 +39,14 @@ The hub ships in the existing Railway service; deploys keep the current pipeline
 | Change on Railway | When | By |
 |---|---|---|
 | Migration `0015_agent_pickup` (v1 ledger) runs in pre-deploy | First deploy after V1-T2 merges | Railway, automatically |
-| Pickup board created (columns per [pickup-v1-monday.md §1](./pickup-v1-monday.md#1-the-pickup-board)), private; `AGENT_PICKUP_BOARD_ID`, `AGENT_PICKUP_MONDAY_USER_ID` set | Before R1 | Brian |
-| A separate Monday user per agent (Becket, Emma, Hamilton, `pilot_witness`) added to the pickup board; `AGENT_MONDAY_USER_<AGENT>` set (Q9) | `pilot_witness` and Hamilton before R2; Becket and Emma before R3 | Brian |
-| Pickup board webhook registered to `POST /webhooks/monday/{path_token}` | Before R1 | Brian, with `MONDAY_WEBHOOK_PATH_TOKEN` |
+| Both pickup boards created, private (`Agent Pickup: Household`, `Agent Pickup: Engineering`, columns per [pickup-v1-monday.md §1](./pickup-v1-monday.md#1-the-pickup-boards)); `AGENT_PICKUP_BOARD_ID_HOUSEHOLD`, `AGENT_PICKUP_BOARD_ID_ENGINEERING`, `AGENT_PICKUP_MONDAY_USER_ID` set; Devin and `pilot_witness` on Engineering only | Before R1 | Brian; Verifier Bot checks membership |
+| A separate Monday user per agent (Becket, Emma, Hamilton, Devin, `pilot_witness`) added to its boards; `AGENT_MONDAY_USER_<AGENT>` set (Q9) | `pilot_witness` and Hamilton before R2; Becket and Emma before R3 | Brian |
+| Webhooks (`create_item`, `change_column_value`) on both pickup boards registered to `POST /webhooks/monday/{path_token}` | Before R1 | Brian, with `MONDAY_WEBHOOK_PATH_TOKEN` |
+| `DEVIN_API_KEY`, `DEVIN_WAKE_SESSION_ID`, then `DEVIN_WAKE_ENABLED=true` | R1 (engineering items only) | Brian |
 | `AGENT_HUB_ENABLED=false` set explicitly | Before the T1 deploy | Brian |
 | `AGENT_DISPATCH_KEY` set (32+ random bytes) | Before R1 | Brian |
 | Cron service: `POST https://<railway-host>/agent/v1/dispatch` with `X-Dispatch-Key`, every 5 minutes (in v1 this one route is the sweep; no other `/agent/v1` route exists) | R1 | Brian, from the command in task V1-T6 |
-| `AGENT_MAIL_CLIENT_ID`, `AGENT_MAIL_CLIENT_SECRET`, `AGENT_MAIL_REFRESH_TOKEN`, `AGENT_MAIL_FROM` | Before R3 | Brian, after creating the dedicated Gmail account and an OAuth client in production status with `gmail.send` only |
+| `AGENT_MAIL_CLIENT_ID`, `AGENT_MAIL_CLIENT_SECRET`, `AGENT_MAIL_REFRESH_TOKEN`, `AGENT_MAIL_FROM=brian.timmeny@gmail.com` | Before R2 (Hamilton's signal) | Brian: a new OAuth client in production status, consented on **his own Gmail** with `gmail.send` only (separate from the `GMAIL_*` `gmail.modify` grant); Gmail filter `from:me subject:"[Admin OS] knock"` |
 | `EMMA_MAIL_ADDRESS` | When Q1 is answered | Brian |
 | `AGENT_ALERT_ADDRESS`, `AGENT_MAIL_DAILY_CAP` | Before R1 (alerts are on from R1) | Brian |
 | `HAMILTON_SIGNAL_ADDRESS`, `HAMILTON_ACK_DEADLINE_MINUTES`, `HAMILTON_TIME_CRITICAL_WINDOW_MINUTES`, then `HAMILTON_SIGNAL_ENABLED=true` | R2 (pilot P0) | Brian, after the Gmail filter |
@@ -64,9 +65,9 @@ Each stage is entered only after the previous one is verified by Verifier Bot an
 | Stage | Switches | Who talks | Data | Exit check |
 |---|---|---|---|---|
 | R0 Built | all off | nobody | none | All tasks merged; full suite and migration round-trip green; Security Bot review done |
-| R1 Hub on | `AGENT_HUB_ENABLED=true`, pickup webhook and cron on | Verifier Bot as `pilot_witness` | synthetic | Denial smoke set on the board (PK-03 sender mismatch, RO-01, RO-03, DU-01, HP-01, ST-01, SD-02, OB-01) gives the expected `Hub status`/`Hub reason`; restart drill D1 passes |
+| R1 Hub on | `AGENT_HUB_ENABLED=true`, both boards' webhooks, cron and `DEVIN_WAKE_ENABLED` on | Verifier Bot as `pilot_witness` | synthetic | Denial smoke set on the board (PK-03 sender mismatch, RO-01, RO-03, DU-01, HP-01, ST-01, SD-02, OB-01) gives the expected `Hub status`/`Hub reason`; restart drill D1 passes; board isolation checked (Devin and `pilot_witness` cannot open the Household board; PK-16–PK-19) |
 | R2 Pilots P0 and P1 | `HAMILTON_SIGNAL_ENABLED=true`; `AGENT_MAIL_ENABLED=false`; gate off | `pilot_witness` ↔ Hamilton on the board; one attended Becket → Emma item for a copy | synthetic | [Pilot P0](./hamilton-contract.md#7-pilot-p0--hamilton-signal-path-timed-end-to-end) (signal → Dot → `Hamilton ack`, chat closed, timed T0–T4; worker takeover; forged signal ignored), then [pilot P1](./hamilton-contract.md#8-pilot-p1--hamilton-write-path) (Hamilton creates items unattended; `pilot_witness` records the pickup). Brian records each outcome |
-| R3 Door-knock on | `AGENT_MAIL_ENABLED=true`; Becket's and Emma's own Monday users on the board (Q9) | Becket ↔ Emma | synthetic | One synthetic Becket → Emma `handoff` item: door-knock carries ids only, Emma sets `Picked up`, creates `ack` and `reply` items; Hamilton's copy signalled and acknowledged; a picked-up-but-unacked item is re-knocked once; D2 evidence attached |
+| R3 Door-knock on | `AGENT_MAIL_ENABLED=true`; Becket's and Emma's own Monday users on the boards (Q9); their standing authorization carries the knock guardrail ([outbound-adapters.md §4](./outbound-adapters.md#4-doorbell_email--becket-and-emma-metamuse-doorbell--pull), rule 0) | Becket ↔ Emma | synthetic | One synthetic Becket → Emma `handoff` item: door-knock carries ids only, Emma sets `Picked up`, creates `ack` and `reply` items; Hamilton's copy signalled and acknowledged; a picked-up-but-unacked item is re-knocked once; a hand-typed knock with an added instruction is ignored and reported by Becket; D2 evidence attached. Afterwards Brian may merge the PR opening gate `devin_metamuse` (R17–R20) |
 | R4 Hamilton writes, then household | Gate `pilot_hamilton_write: true` by a PR Brian merges (after P1 Pass); then `household` allowed only after Security Bot reviews the board's membership and column permissions and Brian approves | all routes | synthetic, then household once Brian says so and the backup restore is rehearsed | A synthetic "tell Emma this" from Hamilton (`On behalf of = brian`) and from Becket each produce one event with Hamilton as orchestrator; a synthetic Monday To Do create from Hamilton is verified |
 
 Pilots P0 and P1 run before the door-knock is switched on so that no MetaMuse agent receives mail during them; Hamilton's signal goes only to `HAMILTON_SIGNAL_ADDRESS`. Moving to household data after R4 is Brian's decision alone.
@@ -85,6 +86,7 @@ Pilots P0 and P1 run before the door-knock is switched on so that no MetaMuse ag
 | Any hub misbehaviour | `AGENT_HUB_ENABLED=false` | The pickup intake stops validating (items stay in `Submitted`, nothing is door-knocked); nothing is lost; existing Admin OS unaffected |
 | Pickup board misuse or exposure | Remove the agents' Monday users from the board; `AGENT_HUB_ENABLED=false` | Nothing can be picked up or created; the ledger keeps ids and states |
 | Doorbell problems | `AGENT_MAIL_ENABLED=false` | Messages wait; Becket/Emma can still poll |
+| Devin wake problems | `DEVIN_WAKE_ENABLED=false` | Devin finds items on his scheduled board check |
 | Hamilton signal problems | `HAMILTON_SIGNAL_ENABLED=false` | Signals wait; time-critical misses still go to the worker; Becket ↔ Emma unaffected |
 | Orchestrator worker noisy | Raise `HAMILTON_ACK_DEADLINE_MINUTES` or `HAMILTON_TIME_CRITICAL_WINDOW_MINUTES=0` | Fewer or no worker runs; alerts for dead letters continue |
 | Monday webhook noise | Delete the webhook on the board | The sweep still picks up `Submitted` items every 5 minutes; To Do notices stop |
@@ -99,13 +101,16 @@ Pilots P0 and P1 run before the door-knock is switched on so that no MetaMuse ag
 | Hamilton's Dot does not wake on the signal with the chat closed, or is slower than the deadline | P0 measures it; the callable worker alerts Brian and tells the waiting sender for every time-critical miss ([hamilton-contract.md §6](./hamilton-contract.md#6-time-critical-orchestration-and-the-callable-worker-path-c)) |
 | Hamilton's Dot cannot post the `ACK` to Monday | P0 ends **No-ack**; acknowledgments are not observable, so every time-critical delivery goes to the worker at `ack_by` |
 | A forged signal | Carries no instruction; an `ACK` of it is `unknown_signal` and alerted |
+| An agent takes an automated knock from Brian's address as Brian's instruction | Wake-only template that says so; rule 0 in every agent's standing authorization and Hamilton's rule 1; sender and `On behalf of` read only from the hub-accepted item; P0-10 and R3 test it |
+| The `gmail.send` token can send mail as Brian | Scope checked at startup; recipient allow-list and fixed templates in code; token only in Railway; Security Bot review before R1; Brian revokes it from his Google account on suspicion |
+| Household data reaches Devin | Devin is not a member of the Household board; the hub refuses `household` on Engineering and wrong-board items; the loader refuses household routes for Devin |
 | Household bodies on the pickup board | Accepted for v1 by Brian's decision, limited to the private pickup board, refused until Q9 and Security Bot's board review, deleted after Q10's retention; never on the To Do board, in emails or in logs |
 | Someone edits an accepted item | `Hub status = tampered`, door-knocks stop, Brian alerted; recipients act only on `accepted`/`delivered` items they re-read just before acting |
 | A recipient fetches and never acks | The delivery stays in its inbox, is redelivered once, and expires into a dead-letter alert to Brian |
 | Prompt injection through a payload | Recipients treat payloads as data and re-check their own authorization; `on_behalf_of: brian` only from Hamilton, read as hearsay |
 | Restart between save and doorbell, or after a downstream action before the reply | Startup sweep sends the waiting doorbell; downstream actions reconcile instead of repeating (CR-01–CR-07, drills D1–D2) |
 | P1 denial step reaches a real agent | It cannot: the probe targets `system:pilot_denied` (adapter `none`, gate permanently off) with mail off |
-| Doorbell email lands in spam or is delayed | Becket and Emma poll the inbox every 15 minutes (Q3); sender allow-listed; mail cap and Gmail 429 handling |
+| Knock lands in spam, is delayed, or a webhook is lost | Knocks come from Brian's address, which the agents already accept; the sweep picks up stale `Submitted` items; Becket and Emma check the board every 15 minutes (Q3); mail cap and Gmail 429 handling |
 | Gmail refresh token expires | OAuth client in production status; `gmail_auth` failures become `dead` deliveries and dead-letter alerts to Brian (the alert itself may fail on the same account, so unsent alerts are also counted on `GET /admin/db-status`) |
 | Agent loop | Hop limit 6, 24 messages per event, per-principal rate limit, no replies to acks |
 | Monday webhook forgery | Path token plus re-read over GraphQL; a forged body can only cause a re-read |

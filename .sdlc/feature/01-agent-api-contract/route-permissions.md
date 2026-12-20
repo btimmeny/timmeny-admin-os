@@ -14,6 +14,7 @@
 8. **The file is the only source.** Routes are not editable through any API. A change is a PR to `config/agent-routes.yaml` that Brian approves; the loader refuses to start on unknown principals, scopes, classifications, message types, adapters or gates, or on duplicate route ids.
 9. **The denial probe can never deliver.** Gate `pilot_denied_probe` is permanently `false`: the loader refuses to start if it is set to anything else. `system:pilot_denied` has adapter `none`, and the loader refuses to start if any route other than R12 names it, if R12 loses that gate, or if the principal is given an adapter.
 10. **Bridges are not Hamilton.** `system:hamilton_status` has adapter `none` and no routes; the loader refuses to start if a route names it. `system:orchestrator_worker` has adapter `none` and may only send `notice` on R14–R16.
+11. **Boards follow scopes.** Each scope names its `pickup_board` (`household` or `engineering`) and each principal the boards it belongs to. The loader refuses to start if a route's sender or recipient is not on its scope's board; `devin` and `pilot_witness` are on `engineering` only. The hub refuses an item on the wrong board (`board_mismatch`) and any `household` item on the Engineering board ([pickup-v1-monday.md §1](./pickup-v1-monday.md#1-the-pickup-boards)).
 
 ## 2. Principals
 
@@ -22,8 +23,8 @@
 | `hamilton` | agent | `gmail_signal` → `HAMILTON_SIGNAL_ADDRESS` | `AGENT_MONDAY_USER_HAMILTON` | no token until a transport exists (Q7) | Brian |
 | `becket` | agent | `doorbell_email` → `becket@muse.ai` | `AGENT_MONDAY_USER_BECKET` | token | Brian |
 | `emma` | agent | `doorbell_email` → `EMMA_MAIL_ADDRESS` | `AGENT_MONDAY_USER_EMMA` | token | **Sherry** |
-| `devin` | agent | `pull` | `AGENT_MONDAY_USER_DEVIN` (optional; Devin's routes wait until set) | token | Brian |
-| `pilot_witness` | agent (synthetic) | `pull` | `AGENT_MONDAY_USER_PILOT_WITNESS`, held by Verifier Bot only | token held by Verifier Bot only | Brian |
+| `devin` | agent | `devin_wake` (Devin API message, ids only) | `AGENT_MONDAY_USER_DEVIN`, Engineering board only (Devin's routes wait until set) | token | Brian |
+| `pilot_witness` | agent (synthetic) | `pull` | `AGENT_MONDAY_USER_PILOT_WITNESS`, held by Verifier Bot only, Engineering board only | token held by Verifier Bot only | Brian |
 | `system:monday` | system | `monday_graphql` | hub writes as it (Admin OS's Monday user) | hub writes as it | — |
 | `system:orchestrator_worker` | system | `none` | hub writes as it | hub writes as it | — |
 | `system:hamilton_status` | system | `none` (v2 status lines, not messages) | not used | hub | — |
@@ -31,13 +32,14 @@
 
 ## 3. Scopes
 
-| Scope | Orchestrator | Allowed classifications | Purpose |
-|---|---|---|---|
-| `family.coordination` | `hamilton` | `household`, `synthetic` | Questions and updates among the family agents |
-| `family.handoff` | `hamilton` | `household`, `synthetic` | "Tell Emma this": Brian's instruction relayed to another agent |
-| `engineering.request` | — | `engineering`, `synthetic` | Hamilton asking Devin for engineering work |
-| `monday.todo` | — | `household`, `synthetic` | Hamilton's create/update requests for the To Do List board; Monday change notices |
-| `pilot.synthetic` | — | `synthetic` | Pilots P0 and P1, including the denial probe |
+| Scope | Orchestrator | Allowed classifications | Pickup board (v1) | Purpose |
+|---|---|---|---|---|
+| `family.coordination` | `hamilton` | `household`, `synthetic` | Household | Questions and updates among the family agents |
+| `family.handoff` | `hamilton` | `household`, `synthetic` | Household | "Tell Emma this": Brian's instruction relayed to another agent |
+| `engineering.request` | — | `engineering`, `synthetic` | Engineering | Hamilton asking Devin for engineering work |
+| `engineering.coordination` | `hamilton` | `engineering`, `synthetic` | Engineering | Devin ↔ Becket/Emma setup, testing and engineering coordination |
+| `monday.todo` | — | `household`, `synthetic` | Household | Hamilton's create/update requests for the To Do List board; Monday change notices |
+| `pilot.synthetic` | — | `synthetic` | Engineering | Pilots P0 and P1, including the denial probe |
 
 ## 4. Routes
 
@@ -56,11 +58,15 @@
 | R11 | hamilton → pilot_witness | request, notice, cancel | pilot.synthetic | — | — |
 | R12 | hamilton → system:pilot_denied | notice | pilot.synthetic | `pilot_denied_probe` (permanently off) | — |
 | R13 | pilot_witness → hamilton | notice, ack, reply | pilot.synthetic | — | — |
-| R14 | system:orchestrator_worker → becket | notice | family.coordination, family.handoff | — | **always** |
-| R15 | system:orchestrator_worker → emma | notice | family.coordination, family.handoff | — | **always** |
+| R14 | system:orchestrator_worker → becket | notice | family.coordination, family.handoff, engineering.coordination | — | **always** |
+| R15 | system:orchestrator_worker → emma | notice | family.coordination, family.handoff, engineering.coordination | — | **always** |
 | R16 | system:orchestrator_worker → pilot_witness | notice | pilot.synthetic | — | — |
+| R17 | devin → becket | request, reply, ack, notice, cancel | engineering.coordination | `devin_metamuse` | **always** |
+| R18 | becket → devin | request, reply, ack, notice, cancel | engineering.coordination | `devin_metamuse` | **always** |
+| R19 | devin → emma | request, reply, ack, notice, cancel | engineering.coordination | `devin_metamuse` | **always** |
+| R20 | emma → devin | request, reply, ack, notice, cancel | engineering.coordination | `devin_metamuse` | **always** |
 
-Hamilton has no token in v1, so R01, R03, R07, R09, R11 and R12 cannot be exercised until a write transport exists (Q7); the rows and gates are kept so the transport needs no route change. Every delivery to Hamilton (R02, R04, R08, R10, R13, and every orchestrator copy) is signalled to him from day one.
+In v1 Hamilton sends by creating pickup items; R01, R03, R07 and R09 stay gated until pilot P1 passes. R17–R20 open only after R3, by a PR Brian merges, and carry `engineering` or `synthetic` data only. Every delivery to Hamilton (R02, R04, R08, R10, R13, and every orchestrator copy) is signalled to him from day one.
 
 ## 5. Explicitly denied
 

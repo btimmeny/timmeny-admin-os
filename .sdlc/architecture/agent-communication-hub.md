@@ -29,7 +29,7 @@ A hub on Admin OS satisfies every row. Point-to-point links would need each pair
 | `hamilton` | agent | `gmail_signal` → `HAMILTON_SIGNAL_ADDRESS` | Brian | Orchestrator of every family event; woken by signal, answers with a timestamped `Hamilton ack`; reads and writes the pickup board (v1) |
 | `becket` | agent | `doorbell_email` → `becket@muse.ai` | Brian | Fetches and replies over HTTPS |
 | `emma` | agent | `doorbell_email` → `EMMA_MAIL_ADDRESS` | **Sherry** | Fetches and replies over HTTPS |
-| `devin` | agent | `pull` | Brian | Engineering scope, synthetic data only |
+| `devin` | agent | `devin_wake` | Brian | Engineering scopes only, Engineering pickup board only; never household data |
 | `pilot_witness` | agent (synthetic) | `pull` | Brian | Independent pilot recipient; token held by Verifier Bot |
 | `system:monday` | system | `monday_graphql` | — | Recipient for Monday write requests; sender of Monday notices |
 | `system:orchestrator_worker` | system | none | — | Callable worker: when Hamilton misses a time-critical `ACK`, alerts Brian and tells the waiting sender |
@@ -60,7 +60,7 @@ sequenceDiagram
     autonumber
     participant B as Becket (MetaMuse)
     participant HUB as Admin OS hub
-    participant M as Admin OS mail account
+    participant M as Brian's Gmail (gmail.send token)
     participant E as Emma (MetaMuse)
     participant H as Hamilton (Dot)
     participant MI as Hamilton's Monday status item
@@ -117,10 +117,11 @@ stateDiagram-v2
 
 | Direction | Transport | Authentication | Carries |
 |---|---|---|---|
-| Any agent → hub | Item on the private Monday pickup board, read by webhook and re-read over GraphQL | The agent's own Monday user (Q9) | Full envelope |
+| Any agent → hub | Item on a private Monday pickup board (Household or Engineering; Devin on Engineering only), read by webhook and re-read over GraphQL | The agent's own Monday user (Q9) | Full envelope |
 | Hub → any agent | Hub columns on the item (`Request ID`, `Hub status`, derived fields) | Admin OS's own Monday user | Ids, status, derived fields |
-| Hub → Becket, Emma | Door-knock email from the dedicated Gmail account | None (untrusted) | `request_id` and pickup item id only |
-| Hub → Hamilton | Signal email to `HAMILTON_SIGNAL_ADDRESS` | DKIM-signed `gmail.com` sender `AGENT_MAIL_FROM` | Ids, status and routing metadata; no payload field |
+| Hub → Becket, Emma | `[Admin OS] knock` email from Brian's own Gmail (`gmail.send`-only token), sent inline on acceptance | None: wake-only, never an instruction from Brian | `request_id` and pickup item id only |
+| Hub → Hamilton | `[Admin OS] knock` signal from Brian's own Gmail to `HAMILTON_SIGNAL_ADDRESS`, inline on acceptance | None: wake-only; Hamilton trusts only the item | Ids, status and routing metadata; no payload field |
+| Hub → Devin | Devin API message to the Backlog Manager conversation, inline on acceptance | `DEVIN_API_KEY` | `request_id` and pickup item id only |
 | Hamilton → hub | `Hamilton ack` timestamp on the item | Hamilton's own Monday user | A timestamp |
 | Hub → Monday To Do board | GraphQL | `MONDAY_API_TOKEN` | Verified create/update per ADR-0002 |
 
@@ -129,11 +130,11 @@ stateDiagram-v2
 | Direction | Transport | Authentication | Carries |
 |---|---|---|---|
 | Becket, Emma, Devin, `pilot_witness` → hub | HTTPS POST/GET on `/agent/v1` | Per-agent bearer token | Full envelope |
-| Hub → Hamilton | Signal email from the Admin OS Gmail account to `HAMILTON_SIGNAL_ADDRESS` | DKIM-signed `gmail.com` sender `AGENT_MAIL_FROM`; per-signal id and nonce | Ids, status and routing metadata; no payload field |
+| Hub → Hamilton | Knock signal from Brian's Gmail to `HAMILTON_SIGNAL_ADDRESS` | Per-signal id and nonce (the sender proves nothing) | Ids, status and routing metadata; no payload field |
 | Hamilton → hub | `ACK sig_… <nonce> <timestamp>` update on his Admin OS Monday status item, read by webhook or sweep | Monday item write access plus the signal's nonce | Ids and a timestamp |
 | Hub → Hamilton (fallback) | `[Admin OS status]` line on the same Monday item, written as `system:hamilton_status` | `MONDAY_API_TOKEN` | Ids and status only |
 | Hub → Devin, `pilot_witness` | Pull on their next run | Their bearer token | Full envelope |
-| Hub → Becket, Emma | Doorbell email from the dedicated Gmail account, then pull | Email: none (untrusted). Pull: their bearer token | Email: `request_id` only. Pull: full envelope |
+| Hub → Becket, Emma | Knock from Brian's Gmail, then pull | Email: none (untrusted). Pull: their bearer token | Email: `request_id` only. Pull: full envelope |
 | Monday → hub | Native webhook to `/webhooks/monday/{path_token}` | Path token; payload untrusted | Item id and board id hint |
 | Hub → Monday | GraphQL | `MONDAY_API_TOKEN` | Verified create/update per ADR-0002 |
 

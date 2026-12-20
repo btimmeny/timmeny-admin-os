@@ -13,8 +13,8 @@ Brian can tell Becket or Hamilton (once pilot P1 passes) "don't forget to tell E
 
 | | v1 — build now | v2 — parked |
 |---|---|---|
-| Wake-up | Gmail door-knock (MetaMuse doorbell, Hamilton signal) | Same |
-| Pickup | Private Monday pickup board, one item per envelope ([pickup-v1-monday.md](./pickup-v1-monday.md)) | Postgres and `/agent/v1` over HTTPS ([PR #50](https://github.com/btimmeny/timmeny-admin-os/pull/50), parked) |
+| Wake-up | Pushed on acceptance: Gmail knock to MetaMuse and signal to Hamilton, sent from Brian's own Gmail (`gmail.send`-only token, wake-only `[Admin OS] knock`); Devin API wake for Devin | Same |
+| Pickup | Two private Monday pickup boards, `Agent Pickup: Household` and `Agent Pickup: Engineering` (Devin only on Engineering), one item per envelope ([pickup-v1-monday.md](./pickup-v1-monday.md)) | Postgres and `/agent/v1` over HTTPS ([PR #50](https://github.com/btimmeny/timmeny-admin-os/pull/50), parked) |
 | Identity | Each agent's own Monday user | Per-agent bearer tokens |
 | Hamilton writes | Day one, on the board, after pilot P1 | When an HTTPS transport exists (Q7) |
 | Shared | Envelope, route table, pipeline checks, state machine, Becket's hardening, Hamilton's signal, orchestrator worker, escalation paths, reason codes | Same |
@@ -33,7 +33,7 @@ Brian decided the split on 19 December; nothing in v2 is built until he un-parks
 | [envelope.schema.json](./envelope.schema.json) | Machine-readable JSON Schema (Draft 2020-12) for a submitted envelope |
 | [route-permissions.md](./route-permissions.md) | Route-permission table, scope boundaries, deny-by-default rules, pilot gate |
 | [agent-routes.yaml](./agent-routes.yaml) | The route table as the configuration file Builder Bot ships at `config/agent-routes.yaml` |
-| [outbound-adapters.md](./outbound-adapters.md) | Adapter interface; `pull`, `gmail_signal` (Hamilton), `doorbell_email` (MetaMuse Doorbell + Pull), `monday_graphql`, `monday_status`; dead-letter alerts |
+| [outbound-adapters.md](./outbound-adapters.md) | Adapter interface; `pull`, `devin_wake` (Devin), `gmail_signal` (Hamilton), `doorbell_email` (MetaMuse knock from Brian's Gmail), `monday_graphql`, `monday_status`; dead-letter alerts |
 | [hamilton-contract.md](./hamilton-contract.md) | Hamilton's signal-and-`ACK` contract, Monday status fallback and bridge identity rules, callable orchestrator worker, pilot P0 (timed signal path, chat closed) and pilot P1 (write path, independent recipient) |
 | [monday-boundary.md](./monday-boundary.md) | Monday native webhook inbound and GraphQL outbound boundary |
 | [denial-test-matrix.md](./denial-test-matrix.md) | Concrete denial, control, redelivery, race, crash-recovery and operations tests, synthetic records only |
@@ -47,7 +47,7 @@ v1 builds every item below except the per-agent bearer tokens (item 2) and the H
 3. Route-permission table loaded from configuration, deny by default.
 4. Events with Hamilton as orchestrator of every `family.*` event, and hub-generated orchestrator copies.
 5. Message state machine, delivery acknowledgment (fetched is not received, one redelivery), cancel/expiry race rules, and audit of every transition and denial.
-6. Outbound adapters: `pull`, `gmail_signal`, `doorbell_email`, `monday_graphql`, `monday_status`; dead-letter alerts to Brian.
+6. Outbound adapters: `pull`, `devin_wake`, `gmail_signal`, `doorbell_email` (knocks sent from Brian's Gmail with a `gmail.send`-only token), `monday_graphql`, `monday_status`; dead-letter alerts to Brian.
 7. Dispatcher: inline after commit, startup recovery sweep, plus a sweep endpoint for the Railway cron service.
 8. Monday webhook intake and Monday write requests via `system:monday`.
 9. The denial test matrix as automated tests.
@@ -59,7 +59,7 @@ v1 builds every item below except the per-agent bearer tokens (item 2) and the H
 
 ## Out of scope
 
-- Any route not in the table (for example Devin ↔ Becket/Emma, Becket → Monday). Adding one is a reviewed change to `config/agent-routes.yaml`.
+- Any route not in the table (for example Devin → Monday, Becket → Monday). Adding one is a reviewed change to `config/agent-routes.yaml`.
 - Inbound email parsing. Admin OS never reads replies from email.
 - Agent-side configuration inside MetaMuse or ChatGPT beyond the contract they must honour (Brian sets up Hamilton's Gmail filter, Dot trigger and instructions, the pickup board and each agent's Monday user himself).
 - An MCP endpoint or GPT Action for agents: private custom MCP connectors are not available on Brian's personal Plus/Pro plan, and a GPT Builder Action does not connect to Hamilton's Dot (Custom GPTs are being retired). No `GET /agent/v1/action-schema.yaml`, no `docs/agent-action-openapi.yaml`.
@@ -74,6 +74,8 @@ v1 builds every item below except the per-agent bearer tokens (item 2) and the H
 
 - Every row of the [denial test matrix](./denial-test-matrix.md) is an automated test that passes; every control row proves the denial is not a blanket refusal.
 - A denied submission writes no `agent_messages` row, no `agent_deliveries` row, and sends no email; it writes exactly one `agent_denials` row (v1: and the item shows `Hub status = rejected` with its reason).
+- v1: an item on the wrong pickup board is rejected `board_mismatch`, a `household` item on the Engineering board `classification_denied`, and the loader refuses any route putting `devin` or `pilot_witness` on the Household board (PK-16–PK-19).
+- Every knock and signal is sent from `AGENT_MAIL_FROM` (Brian's Gmail) with subject `[Admin OS] knock <id>` and the fixed wake-only text; the mailer refuses non-allow-listed recipients and any token scope other than `gmail.send` (DB-10–DB-13). Accepted items wake their recipient inline, before any sweep (DW-*).
 - v1: an item whose creator does not map to its `Sender` is rejected `sender_mismatch`; the hub never writes `Picked up` or `Hamilton ack`; an edited accepted item becomes `tampered`; `household` items are refused until Q9 and Security Bot's board review (PK-*).
 - A message in any `family.*` event that Hamilton did not send or receive has exactly one `orchestrator_copy` delivery to Hamilton.
 - The doorbell email body and subject contain the `request_id` and fixed text only (asserted by test against a payload containing a synthetic marker string that must not appear).
@@ -94,14 +96,15 @@ v1 builds every item below except the per-agent bearer tokens (item 2) and the H
 |---|---|---|
 | Q1 | Emma's MetaMuse email address | Emma's route stays configured but her doorbell is skipped (`EMMA_MAIL_ADDRESS` unset → delivery `dead: not_configured`, alerted); she can still poll her inbox |
 | Q2 | Retention of agent payload bodies | Payload body redacted (hash kept) 90 days after the event closes |
-| Q3 | Should Becket and Emma also check the pickup board (v2: `/agent/v1/inbox`) on a schedule as a fallback to email? | Recommended: yes, every 15 minutes, matching Becket's existing Monday pickup |
+| Q3 | Should Becket and Emma also check the pickup board (v2: `/agent/v1/inbox`) on a schedule as a safety net behind the pushed knock? | Recommended: yes, every 15 minutes, matching Becket's existing Monday pickup |
 | Q4 | ~~Does a ChatGPT Dot event trigger exist that Admin OS could fire?~~ | Superseded: Hamilton's primary path is now a Gmail signal that triggers his Dot; pilot P0 measures whether it fires with his chat closed |
 | Q5 | May Hamilton's Monday create requests skip ADR-0006's classification-confidence gate (keeping the duplicate check and verify-by-read)? See [monday-boundary.md §3](./monday-boundary.md#3-outbound-graphql-writes) | Recommended: yes. If no, every Hamilton create returns `needs_human` |
 | Q6 | May Hamilton's signals to Brian's own mailbox carry message bodies? | No: ids, status and routing metadata only |
 | Q7 | v2 only: which HTTPS transport, if any, gives Hamilton a path to `/agent/v1`? | None; in v1 he uses the pickup board |
 | Q8 | Hamilton's acknowledgment deadline and the time-critical window | 15 minutes; deadlines within 4 hours, and every cancel |
-| Q9 | Give each agent (Becket, Emma, Hamilton, `pilot_witness`) and Admin OS its own Monday user on the pickup board? | Required for v1 identity; until done, the hub refuses to start with shared users mapped, and v1 stays synthetic |
+| Q9 | Give each agent (Becket, Emma, Hamilton, Devin, `pilot_witness`) and Admin OS its own Monday user on the pickup boards (Devin and `pilot_witness` on Engineering only)? | Required for v1 identity; until done, the hub refuses to start with shared users mapped, and v1 stays synthetic |
 | Q10 | How long pickup items stay on the board after they are terminal | 30 days, then deleted; the ledger keeps ids and hashes |
+| Q11 | If P0 ends Slow or Fail, run Hamilton's background orchestration on the OpenAI API in Railway (own principal and Monday user, never `hamilton`)? | Not built; the orchestrator worker covers time-critical misses |
 
 ## Review feedback folded in
 

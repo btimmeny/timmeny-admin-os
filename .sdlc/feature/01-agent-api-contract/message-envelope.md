@@ -2,7 +2,7 @@
 
 **Version:** `1.0` · **Schema:** [envelope.schema.json](./envelope.schema.json) · **Pipeline:** [architecture.md §4](./architecture.md#4-validation-pipeline)
 
-Every message between agents is one envelope, the same in both versions. **v1:** agents submit it as one item on the Monday pickup board, one column per field and `payload` as JSON in the `Payload` column ([pickup-v1-monday.md §1](./pickup-v1-monday.md#1-the-pickup-board)); the hub writes the server fields into its own columns, and a refusal appears as `Hub status = rejected` with the reason code below. **v2 (parked):** agents submit it with `POST /agent/v1/messages` (body at most 16 KB, else `413 payload_too_large`) and read it back with `GET /agent/v1/messages/{request_id}`. Field rules, typed payloads and reason codes are identical; "bearer token" below means the item's Monday user in v1.
+Every message between agents is one envelope, the same in both versions. **v1:** agents submit it as one item on the Monday pickup board, one column per field and `payload` as JSON in the `Payload` column ([pickup-v1-monday.md §1](./pickup-v1-monday.md#1-the-pickup-boards)); the hub writes the server fields into its own columns, and a refusal appears as `Hub status = rejected` with the reason code below. **v2 (parked):** agents submit it with `POST /agent/v1/messages` (body at most 16 KB, else `413 payload_too_large`) and read it back with `GET /agent/v1/messages/{request_id}`. Field rules, typed payloads and reason codes are identical; "bearer token" below means the item's Monday user in v1.
 
 ## 1. Submitted fields
 
@@ -114,7 +114,8 @@ Emma's reply:
 | 403 | `sender_mismatch` | Body `sender` is not the token's principal |
 | 403 | `route_denied` | No route for sender → recipient and message type |
 | 403 | `scope_denied` | Route does not allow the scope |
-| 403 | `classification_denied` | Scope does not allow the data classification |
+| 403 | `classification_denied` | Scope does not allow the data classification (and any `household` item on the Engineering pickup board) |
+| 403 | `board_mismatch` | v1: the item is on a pickup board other than its scope's `pickup_board` |
 | 403 | `route_gated` | Route exists but its gate is off |
 | 403 | `on_behalf_of_denied` | `on_behalf_of` sent by a principal other than `hamilton` |
 | 403 | `not_party_to_parent` | Caller may not reply to, ack or cancel the parent |

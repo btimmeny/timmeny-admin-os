@@ -8,6 +8,8 @@ version: 2
 # v1 pickup: the Monday pickup board (pickup-v1-monday.md). v2 (parked): Postgres + /agent/v1.
 # monday_user_env names the Railway variable holding each principal's Monday user id (v1 identity).
 # The loader refuses to start if two principals resolve to the same Monday user.
+# pickup_boards (principal) and pickup_board (scope): household or engineering. The loader refuses
+# a route whose sender or recipient is not a member of its scope's pickup_board.
 pickup: monday_board
 
 gates:
@@ -17,15 +19,18 @@ gates:
   # Permanently false: the loader refuses to start if this is anything else.
   # It gates R12 only, the pilot P1 denial probe.
   pilot_denied_probe: false
+  # Devin <-> Becket/Emma engineering coordination. Off until R3 passes and Brian merges the PR enabling it.
+  devin_metamuse: false
 
 principals:
   # Woken by an authenticated Gmail signal; acknowledges on his Admin OS status item.
-  hamilton: {kind: agent, adapter: gmail_signal, address_env: HAMILTON_SIGNAL_ADDRESS, monday_user_env: AGENT_MONDAY_USER_HAMILTON, escalates_to: brian}
-  becket: {kind: agent, adapter: doorbell_email, address: becket@muse.ai, monday_user_env: AGENT_MONDAY_USER_BECKET, escalates_to: brian}
-  emma: {kind: agent, adapter: doorbell_email, address_env: EMMA_MAIL_ADDRESS, monday_user_env: AGENT_MONDAY_USER_EMMA, escalates_to: sherry}
-  devin: {kind: agent, adapter: pull, monday_user_env: AGENT_MONDAY_USER_DEVIN, escalates_to: brian}
+  hamilton: {kind: agent, adapter: gmail_signal, address_env: HAMILTON_SIGNAL_ADDRESS, monday_user_env: AGENT_MONDAY_USER_HAMILTON, pickup_boards: [household, engineering], escalates_to: brian}
+  becket: {kind: agent, adapter: doorbell_email, address: becket@muse.ai, monday_user_env: AGENT_MONDAY_USER_BECKET, pickup_boards: [household, engineering], escalates_to: brian}
+  emma: {kind: agent, adapter: doorbell_email, address_env: EMMA_MAIL_ADDRESS, monday_user_env: AGENT_MONDAY_USER_EMMA, pickup_boards: [household, engineering], escalates_to: sherry}
+  # Woken in seconds through the Devin API (ids only). Never on the Household board.
+  devin: {kind: agent, adapter: devin_wake, monday_user_env: AGENT_MONDAY_USER_DEVIN, pickup_boards: [engineering], escalates_to: brian}
   # Independent synthetic recipient for the pilots. Token held by Verifier Bot only.
-  pilot_witness: {kind: agent, adapter: pull, monday_user_env: AGENT_MONDAY_USER_PILOT_WITNESS, escalates_to: brian}
+  pilot_witness: {kind: agent, adapter: pull, monday_user_env: AGENT_MONDAY_USER_PILOT_WITNESS, pickup_boards: [engineering], escalates_to: brian}
   "system:monday": {kind: system, adapter: monday_graphql}
   # Callable worker for time-critical orchestration when Hamilton misses his ACK deadline.
   "system:orchestrator_worker": {kind: system, adapter: none}
@@ -38,16 +43,26 @@ scopes:
   family.coordination:
     orchestrator: hamilton
     classifications: [household, synthetic]
+    pickup_board: household
   family.handoff:
     orchestrator: hamilton
     classifications: [household, synthetic]
+    pickup_board: household
   engineering.request:
     classifications: [engineering, synthetic]
+    pickup_board: engineering
+  # Devin <-> Becket/Emma setup, testing and engineering coordination. Hamilton is copied.
+  engineering.coordination:
+    orchestrator: hamilton
+    classifications: [engineering, synthetic]
+    pickup_board: engineering
   monday.todo:
     classifications: [household, synthetic]
     boards: [todo]
+    pickup_board: household
   pilot.synthetic:
     classifications: [synthetic]
+    pickup_board: engineering
 
 routes:
   # Hamilton <-> Becket: family coordination; Hamilton's side is gated.
@@ -141,14 +156,40 @@ routes:
     from: "system:orchestrator_worker"
     to: becket
     message_types: [notice]
-    scopes: [family.coordination, family.handoff]
+    scopes: [family.coordination, family.handoff, engineering.coordination]
   - id: R15
     from: "system:orchestrator_worker"
     to: emma
     message_types: [notice]
-    scopes: [family.coordination, family.handoff]
+    scopes: [family.coordination, family.handoff, engineering.coordination]
   - id: R16
     from: "system:orchestrator_worker"
     to: pilot_witness
     message_types: [notice]
     scopes: [pilot.synthetic]
+  # Devin <-> Becket/Emma on the Engineering board only: setup, testing, engineering coordination.
+  # Never household data. Hamilton gets an orchestrator copy by scope.
+  - id: R17
+    from: devin
+    to: becket
+    message_types: [request, reply, ack, notice, cancel]
+    scopes: [engineering.coordination]
+    gate: devin_metamuse
+  - id: R18
+    from: becket
+    to: devin
+    message_types: [request, reply, ack, notice, cancel]
+    scopes: [engineering.coordination]
+    gate: devin_metamuse
+  - id: R19
+    from: devin
+    to: emma
+    message_types: [request, reply, ack, notice, cancel]
+    scopes: [engineering.coordination]
+    gate: devin_metamuse
+  - id: R20
+    from: emma
+    to: devin
+    message_types: [request, reply, ack, notice, cancel]
+    scopes: [engineering.coordination]
+    gate: devin_metamuse
